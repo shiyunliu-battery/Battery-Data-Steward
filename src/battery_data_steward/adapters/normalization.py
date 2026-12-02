@@ -80,7 +80,12 @@ def normalize_raw_frame(
         output[label] = series.alias(label)
         state.used_columns.add(source)
         state.provenance.append(ColumnProvenance(label, source, source_unit=source_unit, transform=transform))
-        if spec.unit == "degC" and source_unit and not source_unit.isdigit() and _celsius_offset(source_unit) is None:
+        if (
+            spec.unit == "degC"
+            and source_unit
+            and not source_unit.isdigit()
+            and _celsius_offset(source_unit) is None
+        ):
             state.warnings.append(
                 f"Temperature column {source!r} states the unit {source_unit!r}, which is neither Celsius nor kelvin; "
                 "its values are kept as recorded. Verify the unit before using the temperature."
@@ -366,7 +371,9 @@ def _celsius_offset(unit: str | None) -> float | None:
     None for a unit this module does not convert."""
     if unit is None:
         return 0.0
-    key = re.sub(r"[^a-z]", "", unit.lower())   # ASCII letters only: "°C", "Â°C" (mis-decoded) and "deg C" all give c
+    key = re.sub(
+        r"[^a-z]", "", unit.lower()
+    )  # ASCII letters only: "°C", "Â°C" (mis-decoded) and "deg C" all give c
     if key in {"c", "degc", "celsius", "degcelsius"}:
         return 0.0
     if key in {"k", "kelvin"}:

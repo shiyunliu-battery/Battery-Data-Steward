@@ -63,7 +63,10 @@ def test_a_temperature_in_an_unconverted_unit_is_kept_with_a_warning(tmp_path):
     frame, report = bds.read_with_report(path, cycler="generic", profile=profile)
 
     assert frame["ambient_temperature_deg_c"].to_list() == pytest.approx([77.0, 78.0, 79.0])
-    assert any("Temperature (degF)" in warning and "neither Celsius nor kelvin" in warning for warning in report.warnings)
+    assert any(
+        "Temperature (degF)" in warning and "neither Celsius nor kelvin" in warning
+        for warning in report.warnings
+    )
 
 
 def test_headers_that_only_end_in_k_are_not_read_as_kelvin():
