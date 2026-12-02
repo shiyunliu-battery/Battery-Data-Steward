@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import warnings
@@ -18,19 +19,170 @@ EIS_SCHEMA_VERSION = "eis-2026-05"
 EIS_REQUIRED_COLUMNS = ("Frequency_Hz", "Zre_exp_Ohm", "Zim_exp_Ohm")
 EIS_GENERATED_COLUMNS = (*EIS_REQUIRED_COLUMNS, "-Zim_exp_Ohm", "Phase_exp_deg")
 
+#: Frequency units a caller may declare for a column whose header names none.
+FREQUENCY_UNITS = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "mHz": 1e-3}
+#: Impedance units a caller may declare; values are multiplied by the factor to give ohm.
+IMPEDANCE_UNITS = {"Ohm": 1.0, "mOhm": 1e-3, "kOhm": 1e3}
+#: Area-specific impedance units; values are multiplied by the factor and divided by the electrode area.
+AREA_IMPEDANCE_UNITS = {"Ohm*cm2": 1.0, "mOhm*cm2": 1e-3, "kOhm*cm2": 1e3}
+
+
+class _Units:
+    """Declared source units, checked once, with their factors to Hz and ohm."""
+
+    def __init__(
+        self,
+        frequency_unit: str | None,
+        impedance_unit: str | None,
+        electrode_area_cm2: float | None,
+    ) -> None:
+        if frequency_unit is not None and frequency_unit not in FREQUENCY_UNITS:
+            raise ConversionError(f"frequency_unit must be one of {', '.join(FREQUENCY_UNITS)}.")
+        self.frequency = frequency_unit
+        self.frequency_factor = FREQUENCY_UNITS[frequency_unit] if frequency_unit else 1.0
+        self.impedance = None if impedance_unit is None else _impedance_unit_key(impedance_unit)
+        self.area = electrode_area_cm2
+        self.impedance_factor = 1.0
+        if self.impedance is None:
+            if electrode_area_cm2 is not None:
+                raise ConversionError(
+                    "electrode_area_cm2 is used only with an area-specific impedance_unit such as Ohm*cm2."
+                )
+        elif self.impedance in IMPEDANCE_UNITS:
+            if electrode_area_cm2 is not None:
+                raise ConversionError(
+                    "electrode_area_cm2 is used only with an area-specific impedance_unit such as Ohm*cm2."
+                )
+            self.impedance_factor = IMPEDANCE_UNITS[self.impedance]
+        elif self.impedance in AREA_IMPEDANCE_UNITS:
+            if electrode_area_cm2 is None or not math.isfinite(electrode_area_cm2) or electrode_area_cm2 <= 0:
+                raise ConversionError(
+                    f"Impedance in {self.impedance} needs a positive electrode_area_cm2 to be given in ohm."
+                )
+            self.impedance_factor = AREA_IMPEDANCE_UNITS[self.impedance] / electrode_area_cm2
+        else:
+            known = ", ".join((*IMPEDANCE_UNITS, *AREA_IMPEDANCE_UNITS))
+            raise ConversionError(f"impedance_unit must be one of {known}.")
+
+    def frequency_source(self, column: str) -> tuple[str, str]:
+        """Return the frequency unit and where it comes from; refuse a declaration the header contradicts."""
+        if _slug(column).endswith("hz"):
+            if self.frequency not in (None, "Hz"):
+                raise ConversionError(
+                    f"The frequency column {column!r} is labelled in Hz, but {self.frequency} was declared."
+                )
+            return "Hz", "header"
+        if self.frequency is not None:
+            return self.frequency, "declared"
+        return "Hz", "assumed"
+
+    def impedance_source(self, *columns: str) -> tuple[str, str]:
+        """Return the impedance unit and where it comes from; refuse a declaration the header contradicts."""
+        if any("ohm" in _slug(column) for column in columns):
+            if self.impedance not in (None, "Ohm"):
+                labelled = ", ".join(repr(column) for column in columns)
+                raise ConversionError(
+                    f"The impedance columns {labelled} are labelled in ohm, but {self.impedance} was declared."
+                )
+            return "Ohm", "header"
+        if self.impedance is not None:
+            return self.impedance, "declared"
+        return "Ohm", "assumed"
+
+    def details(self, column: str, impedance_columns: tuple[str, ...]) -> dict[str, Any]:
+        frequency, frequency_source = self.frequency_source(column)
+        impedance, impedance_source = self.impedance_source(*impedance_columns)
+        record: dict[str, Any] = {
+            "frequency_unit": frequency,
+            "frequency_unit_source": frequency_source,
+            "frequency_factor_to_hz": self.frequency_factor if frequency_source == "declared" else 1.0,
+            "impedance_unit": impedance,
+            "impedance_unit_source": impedance_source,
+            "impedance_factor_to_ohm": self.impedance_factor if impedance_source == "declared" else 1.0,
+        }
+        if impedance in AREA_IMPEDANCE_UNITS:
+            record["electrode_area_cm2"] = self.area
+        return record
+
+
+def _impedance_unit_key(unit: str) -> str:
+    text = str(unit).strip().replace("\u03a9", "Ohm").replace("\u00b2", "2").replace("^2", "2")
+    for separator in ("\u00b7", ".", " ", "\u00d7"):
+        text = text.replace(separator, "*")
+    text = re.sub(r"\*+", "*", text)
+    for key in (*IMPEDANCE_UNITS, *AREA_IMPEDANCE_UNITS):
+        if text.lower() == key.lower():
+            return key
+    return text
+
+
+def _source_message(details: dict[str, Any]) -> str:
+    columns = details["columns"]
+    parts = [
+        f"frequency from {columns['frequency']!r} in {details['frequency_unit']} "
+        f"({details['frequency_unit_source']})"
+    ]
+    if details["form"] == "polar":
+        parts.append(
+            f"magnitude {columns['magnitude']!r} and phase {columns['phase']!r} in "
+            f"{details['phase_unit']} ({details['phase_unit_source']}) converted to real and imaginary parts"
+        )
+    else:
+        stored = details["imaginary_stored_as"]
+        parts.append(
+            f"real part from {columns['real']!r}, imaginary part from {columns['imaginary']!r} "
+            f"stored as {stored}" + ("; its values were negated" if stored == "-Im(Z)" else "")
+        )
+    parts.append(f"impedance in {details['impedance_unit']} ({details['impedance_unit_source']})")
+    if details["frequency_factor_to_hz"] != 1.0:
+        parts.append(f"frequency multiplied by {details['frequency_factor_to_hz']:g} to give Hz")
+    if details["impedance_factor_to_ohm"] != 1.0:
+        how = f"multiplied by {details['impedance_factor_to_ohm']:g}"
+        if "electrode_area_cm2" in details:
+            how += f" (divided by the electrode area {details['electrode_area_cm2']:g} cm2)"
+        parts.append(f"impedance {how} to give ohm")
+    return "EIS source: " + "; ".join(parts) + "."
+
 
 def read_eis(
-    path: str | Path, *, sheet: str | int | None = None, phase_unit: str | None = None
+    path: str | Path,
+    *,
+    sheet: str | int | None = None,
+    phase_unit: str | None = None,
+    frequency_unit: str | None = None,
+    impedance_unit: str | None = None,
+    electrode_area_cm2: float | None = None,
 ) -> pl.DataFrame:
-    """Read CSV/Excel-like EIS data into an eisfit-compatible table."""
-    input_path = Path(path)
+    """Read CSV/Excel-like EIS data into an eisfit-compatible table.
+
+    ``frequency_unit`` and ``impedance_unit`` declare the units of columns whose headers
+    name none (``Frequency``, ``Zre``); a header that names a different unit is refused.
+    Area-specific impedance (``Ohm*cm2``) is divided by ``electrode_area_cm2``.
+    """
+    return _read_eis(
+        Path(path),
+        sheet=sheet,
+        phase_unit=phase_unit,
+        units=_Units(frequency_unit, impedance_unit, electrode_area_cm2),
+        notes=[],
+    )
+
+
+def _read_eis(
+    input_path: Path,
+    *,
+    sheet: str | int | None,
+    phase_unit: str | None,
+    units: _Units,
+    notes: list[ValidationIssue],
+) -> pl.DataFrame:
     result = read_table_with_metadata(input_path, options={"sheet": sheet, "excel_sheets": "eis"})
     for key in ("empty_rows_skipped", "repeated_headers_skipped"):
         count = result.metadata.get(key, 0)
         if count:
-            warnings.warn(f"EIS input cleanup: {key}={count}.", UserWarning, stacklevel=2)
-    raw = _add_frequency_values_from_sibling(input_path, result.data)
-    return normalize_eis_frame(raw, phase_unit=phase_unit)
+            warnings.warn(f"EIS input cleanup: {key}={count}.", UserWarning, stacklevel=3)
+    raw = _add_frequency_values_from_sibling(input_path, result.data, notes)
+    return _normalize_eis_frame(raw, phase_unit=phase_unit, units=units, notes=notes)
 
 
 def convert_eis(
@@ -40,12 +192,23 @@ def convert_eis(
     format: str = "csv",
     sheet: str | int | None = None,
     phase_unit: str | None = None,
+    frequency_unit: str | None = None,
+    impedance_unit: str | None = None,
+    electrode_area_cm2: float | None = None,
 ) -> ValidationReport:
-    """Convert an EIS file into the package EIS standard table."""
+    """Convert an EIS file into the package EIS standard table.
+
+    The report records, as ``info`` issues with structured ``details``, how the table was
+    read (``eis-source``: columns, units, imaginary sign) and any second file it depends
+    on (``eis-frequency-lookup``: name and SHA-256 of a ``frequencies.csv`` lookup).
+    """
+    units = _Units(frequency_unit, impedance_unit, electrode_area_cm2)
+    notes: list[ValidationIssue] = []
     with warnings.catch_warnings(record=True) as notices:
         warnings.simplefilter("always", UserWarning)
-        df = read_eis(input_path, sheet=sheet, phase_unit=phase_unit)
+        df = _read_eis(Path(input_path), sheet=sheet, phase_unit=phase_unit, units=units, notes=notes)
     report = validate_eis(df)
+    report.issues.extend(notes)
     report.issues.extend(
         ValidationIssue("warning", "eis-normalization-notice", str(notice.message)) for notice in notices
     )
@@ -118,7 +281,26 @@ def validate_eis(df: pl.DataFrame, *, schema_version: str = EIS_SCHEMA_VERSION) 
     )
 
 
-def normalize_eis_frame(raw: pl.DataFrame, *, phase_unit: str | None = None) -> pl.DataFrame:
+def normalize_eis_frame(
+    raw: pl.DataFrame,
+    *,
+    phase_unit: str | None = None,
+    frequency_unit: str | None = None,
+    impedance_unit: str | None = None,
+    electrode_area_cm2: float | None = None,
+) -> pl.DataFrame:
+    """Normalize a raw EIS table; see :func:`read_eis` for the declared units."""
+    return _normalize_eis_frame(
+        raw,
+        phase_unit=phase_unit,
+        units=_Units(frequency_unit, impedance_unit, electrode_area_cm2),
+        notes=[],
+    )
+
+
+def _normalize_eis_frame(
+    raw: pl.DataFrame, *, phase_unit: str | None, units: _Units, notes: list[ValidationIssue]
+) -> pl.DataFrame:
     if phase_unit not in {None, "deg", "rad"}:
         raise ConversionError("phase_unit must be deg or rad.")
     raw = _clean_columns(raw)
@@ -232,17 +414,30 @@ def normalize_eis_frame(raw: pl.DataFrame, *, phase_unit: str | None = None) -> 
     if freq_col is None or zre_col is None or zim_col is None:
         if freq_col is not None and zmod_col is not None and phase_col is not None:
             return _normalize_eis_magnitude_phase_frame(
-                raw, freq_col, zmod_col, phase_col, phase_unit=phase_unit
+                raw, freq_col, zmod_col, phase_col, phase_unit=phase_unit, units=units, notes=notes
+            )
+        if freq_col is None and "FREQUENCY_ID" in raw.columns:
+            raise ConversionError(
+                "The EIS table gives FREQUENCY_ID without frequency values, and no frequencies.csv "
+                "with FREQUENCY_ID and FREQUENCY_VALUE was found beside it."
             )
         raise ConversionError(
             "Could not infer EIS frequency, real impedance, and imaginary impedance columns. "
             f"Raw columns: {raw.columns}"
         )
 
-    freq = _float_values(raw[freq_col])
-    zre = _float_values(raw[zre_col])
-    zim = _float_values(raw[zim_col])
-    if _is_negative_imaginary_column(zim_col):
+    details = {
+        "form": "cartesian",
+        "columns": {"frequency": freq_col, "real": zre_col, "imaginary": zim_col},
+        "imaginary_stored_as": "-Im(Z)" if _is_negative_imaginary_column(zim_col) else "Im(Z)",
+        **units.details(freq_col, (zre_col, zim_col)),
+    }
+    f_factor = details["frequency_factor_to_hz"]
+    z_factor = details["impedance_factor_to_ohm"]
+    freq = [None if value is None else value * f_factor for value in _float_values(raw[freq_col])]
+    zre = [None if value is None else value * z_factor for value in _float_values(raw[zre_col])]
+    zim = [None if value is None else value * z_factor for value in _float_values(raw[zim_col])]
+    if details["imaginary_stored_as"] == "-Im(Z)":
         zim = [None if value is None else -value for value in zim]
 
     computed: dict[str, list[float]] = {name: [] for name in EIS_GENERATED_COLUMNS}
@@ -267,6 +462,7 @@ def normalize_eis_frame(raw: pl.DataFrame, *, phase_unit: str | None = None) -> 
 
     if not computed["Frequency_Hz"]:
         raise ConversionError("No valid EIS rows found after normalization.")
+    notes.append(ValidationIssue("info", "eis-source", _source_message(details), details=details))
     return _assemble_eis_frame(computed, raw, used_columns={freq_col, zre_col, zim_col})
 
 
@@ -287,20 +483,38 @@ def looks_like_eis_columns(columns: list[str]) -> bool:
 
 
 def _normalize_eis_magnitude_phase_frame(
-    raw: pl.DataFrame, freq_col: str, zmod_col: str, phase_col: str, *, phase_unit: str | None = None
+    raw: pl.DataFrame,
+    freq_col: str,
+    zmod_col: str,
+    phase_col: str,
+    *,
+    phase_unit: str | None,
+    units: _Units,
+    notes: list[ValidationIssue],
 ) -> pl.DataFrame:
-    freq = _float_values(raw[freq_col])
-    zmod = _float_values(raw[zmod_col])
+    details: dict[str, Any] = {
+        "form": "polar",
+        "columns": {"frequency": freq_col, "magnitude": zmod_col, "phase": phase_col},
+        **units.details(freq_col, (zmod_col,)),
+    }
+    f_factor = details["frequency_factor_to_hz"]
+    z_factor = details["impedance_factor_to_ohm"]
+    freq = [None if value is None else value * f_factor for value in _float_values(raw[freq_col])]
+    zmod = [None if value is None else value * z_factor for value in _float_values(raw[zmod_col])]
     phase = _float_values(raw[phase_col])
     phase_slug = _slug(phase_col)
     if phase_unit is not None:
         phase_in_degrees = phase_unit == "deg"
+        details["phase_unit_source"] = "declared"
     elif "deg" in phase_slug:
         phase_in_degrees = True
+        details["phase_unit_source"] = "header"
     elif "rad" in phase_slug:
         phase_in_degrees = False
+        details["phase_unit_source"] = "header"
     elif phase_slug in {"zphz", "phase", "zphase"}:
         phase_in_degrees = True
+        details["phase_unit_source"] = "assumed"
         warnings.warn(
             "EIS phase unit is unspecified; degrees were assumed. Use phase_unit='rad' for radians or label the phase column explicitly.",
             UserWarning,
@@ -334,6 +548,8 @@ def _normalize_eis_magnitude_phase_frame(
 
     if not computed["Frequency_Hz"]:
         raise ConversionError("No valid EIS rows found after magnitude/phase normalization.")
+    details["phase_unit"] = "deg" if phase_in_degrees else "rad"
+    notes.append(ValidationIssue("info", "eis-source", _source_message(details), details=details))
     return _assemble_eis_frame(computed, raw, used_columns={freq_col, zmod_col, phase_col})
 
 
@@ -376,7 +592,9 @@ def _same_numeric_values(source: pl.Series, generated: pl.Series) -> bool:
     return True
 
 
-def _add_frequency_values_from_sibling(path: Path, raw: pl.DataFrame) -> pl.DataFrame:
+def _add_frequency_values_from_sibling(
+    path: Path, raw: pl.DataFrame, notes: list[ValidationIssue]
+) -> pl.DataFrame:
     if "Frequency_Hz" in raw.columns or "FREQUENCY_VALUE" in raw.columns:
         return raw
     if "FREQUENCY_ID" not in raw.columns or "IMPEDANCE_VALUE" not in raw.columns:
@@ -395,8 +613,28 @@ def _add_frequency_values_from_sibling(path: Path, raw: pl.DataFrame) -> pl.Data
             strict=False,
         )
     }
-    values = [mapping.get(str(value)) for value in raw["FREQUENCY_ID"].to_list()]
-    return raw.with_columns(pl.Series("Frequency_Hz", values, dtype=pl.Float64))
+    keys = [str(value) for value in raw["FREQUENCY_ID"].to_list()]
+    missing = sorted({key for key in keys if mapping.get(key) is None})
+    if missing:
+        shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+        raise ConversionError(f"{frequency_path.name} gives no frequency value for FREQUENCY_ID {shown}.")
+    digest = hashlib.sha256(frequency_path.read_bytes()).hexdigest()
+    notes.append(
+        ValidationIssue(
+            "info",
+            "eis-frequency-lookup",
+            f"Frequency values were read from {frequency_path.name} beside the impedance file "
+            f"(SHA-256 {digest}); the spectra depend on that file as well.",
+            details={
+                "file": frequency_path.name,
+                "path": str(frequency_path),
+                "sha256": digest,
+                "bytes": frequency_path.stat().st_size,
+                "role": "frequency lookup",
+            },
+        )
+    )
+    return raw.with_columns(pl.Series("Frequency_Hz", [mapping[key] for key in keys], dtype=pl.Float64))
 
 
 def _expand_complex_impedance_column(raw: pl.DataFrame) -> pl.DataFrame:

@@ -24,6 +24,20 @@ def _clean(value: Any) -> Any:
     return value
 
 
+_ISSUE_KEYS = {"level", "code", "message"}
+
+
+def _drop_empty_details(value: Any) -> Any:
+    """Remove an unset ``details`` from every serialized issue, so reports read as before it existed."""
+    if isinstance(value, list):
+        return [_drop_empty_details(v) for v in value]
+    if isinstance(value, dict):
+        if value.keys() >= _ISSUE_KEYS and value.get("details", ...) is None:
+            value = {k: v for k, v in value.items() if k != "details"}
+        return {k: _drop_empty_details(v) for k, v in value.items()}
+    return value
+
+
 @dataclass
 class DetectionResult:
     cycler: str
@@ -42,9 +56,10 @@ class ValidationIssue:
     code: str
     message: str
     column: str | None = None
+    details: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return _clean(asdict(self))
+        return _drop_empty_details(_clean(asdict(self)))
 
 
 @dataclass
@@ -56,7 +71,7 @@ class ValidationReport:
     issues: list[ValidationIssue] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return _clean(asdict(self))
+        return _drop_empty_details(_clean(asdict(self)))
 
     def to_json(self, *, indent: int = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent)
@@ -99,7 +114,7 @@ class ConversionReport:
     unmapped_columns: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return _clean(asdict(self))
+        return _drop_empty_details(_clean(asdict(self)))
 
     def to_json(self, *, indent: int = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent)

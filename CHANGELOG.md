@@ -11,6 +11,20 @@
 - A temperature column whose stated unit is neither Celsius nor kelvin (for example
   `degF`) is kept as recorded, with a warning naming the column and its unit, instead of
   being treated as Celsius without notice.
+- EIS conversion accepts declared units for headers that name none:
+  `frequency_unit` (Hz, kHz, MHz, mHz) and `impedance_unit` (Ohm, mOhm, kOhm, or
+  area-specific Ohm*cm2, mOhm*cm2, kOhm*cm2 with `electrode_area_cm2`). Values are
+  converted to Hz and ohm before the table is written. A declaration that contradicts
+  a labelled header is refused. CLI: `--frequency-unit`, `--impedance-unit`,
+  `--electrode-area-cm2`.
+- `convert_eis` reports record how each file was read: an `eis-source` info issue
+  (columns, cartesian or polar form, stored imaginary sign, units and where they came
+  from, conversion factors) and, when a `frequencies.csv` lookup supplies the
+  frequencies, an `eis-frequency-lookup` info issue with its name and SHA-256.
+- A `frequencies.csv` lookup that is missing, or that gives no value for an identifier
+  in the impedance table, is refused with a message that names the lookup.
+- `ValidationIssue` has an optional `details` mapping for structured information. It
+  is omitted from `to_dict()` when unset.
 
 ## 0.7.2 - 2026-11-28
 

@@ -248,6 +248,14 @@ def main(argv: list[str] | None = None) -> int:
     convert_eis_parser.add_argument("output")
     convert_eis_parser.add_argument("--sheet")
     convert_eis_parser.add_argument("--phase-unit", choices=("deg", "rad"))
+    convert_eis_parser.add_argument(
+        "--frequency-unit", help="unit of a frequency column whose header names none: Hz, kHz, MHz or mHz"
+    )
+    convert_eis_parser.add_argument(
+        "--impedance-unit",
+        help="unit of impedance columns whose headers name none: Ohm, mOhm, kOhm, or Ohm*cm2 with --electrode-area-cm2",
+    )
+    convert_eis_parser.add_argument("--electrode-area-cm2", type=float)
     convert_eis_parser.add_argument("--format", choices=("csv", "parquet"), default="csv")
 
     validate_parser = subparsers.add_parser("validate", help="Validate a normalized data file")
@@ -441,7 +449,14 @@ def main(argv: list[str] | None = None) -> int:
             print(report.to_json())
         elif args.command == "convert-eis":
             report = convert_eis(
-                args.input, args.output, format=args.format, sheet=args.sheet, phase_unit=args.phase_unit
+                args.input,
+                args.output,
+                format=args.format,
+                sheet=args.sheet,
+                phase_unit=args.phase_unit,
+                frequency_unit=args.frequency_unit,
+                impedance_unit=args.impedance_unit,
+                electrode_area_cm2=args.electrode_area_cm2,
             )
             print(report.to_json())
         elif args.command == "validate":

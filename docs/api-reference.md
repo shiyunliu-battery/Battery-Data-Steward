@@ -161,7 +161,7 @@ bds.list_export_targets()
 ### `read_eis`
 
 ```python
-read_eis(path, sheet=None, phase_unit=None)
+read_eis(path, sheet=None, phase_unit=None, frequency_unit=None, impedance_unit=None, electrode_area_cm2=None)
 ```
 
 Reads an EIS file into the standardized EIS table: `Frequency_Hz`, `Zre_exp_Ohm`,
@@ -170,13 +170,42 @@ column with its parsed type. A source column named like a generated column is
 omitted when its values match and is otherwise kept as `raw:<name>` with a warning.
 Rows are sorted by descending frequency with a stable sort.
 
+Headers such as `Frequency`, `Zre` or `Zmod` name no unit; they are read as Hz and
+ohm unless a unit is declared. `frequency_unit` is one of `Hz`, `kHz`, `MHz`,
+`mHz`. `impedance_unit` is one of `Ohm`, `mOhm`, `kOhm`, or an area-specific unit
+(`Ohm*cm2`, `mOhm*cm2`, `kOhm*cm2`; spellings such as `Ohm cm²` are accepted), which
+is divided by `electrode_area_cm2` to give ohm. A declaration that contradicts a
+labelled header (`Frequency (Hz)`, `Re(Z)/Ohm`) is refused.
+
 ### `convert_eis`
 
 ```python
-convert_eis(input_path, output_path, format="csv", sheet=None, phase_unit=None)
+convert_eis(
+    input_path,
+    output_path,
+    format="csv",
+    sheet=None,
+    phase_unit=None,
+    frequency_unit=None,
+    impedance_unit=None,
+    electrode_area_cm2=None,
+)
 ```
 
-Converts an EIS file and writes standardized CSV or Parquet output.
+Converts an EIS file and writes standardized CSV or Parquet output. The returned
+report records how the file was read as `info` issues whose `details` hold the
+structured record:
+
+- `eis-source`: the source columns used, whether the impedance was cartesian or
+  magnitude and phase, the sign in which the imaginary part was stored (`Im(Z)` or
+  `-Im(Z)`), each unit and where it came from (`header`, `declared` or `assumed`),
+  and the factors applied to give Hz and ohm (with the electrode area when used).
+- `eis-frequency-lookup`: a `frequencies.csv` beside a table that gives only
+  `FREQUENCY_ID` values: its name, path, size and SHA-256. The spectra depend on that
+  file, so a caller that records its inputs should record it too. A lookup that is
+  missing, or that has no value for an identifier in the table, is refused.
+
+Issues without details serialize as before, without a `details` key.
 
 ### `validate_eis`
 
