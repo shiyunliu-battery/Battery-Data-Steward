@@ -4,7 +4,7 @@
 
 Evidence-aware battery data preprocessing and quality assurance.
 
-[![Version 0.7.4](https://img.shields.io/badge/version-0.7.4-blue.svg)](CHANGELOG.md)
+[![Version 0.7.5](https://img.shields.io/badge/version-0.7.5-blue.svg)](CHANGELOG.md)
 [![Python >=3.11](https://img.shields.io/badge/Python-%3E%3D3.11-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Package](https://img.shields.io/badge/package-battery--data--steward-blue.svg)](pyproject.toml)
@@ -33,19 +33,19 @@ own cycler software before using the package in automated production workflows.
 ## Installation
 
 Python 3.11 or newer is required. The distribution name is `battery-data-steward`.
-Version **0.7.4** uses the Python package `battery_data_steward`. Install the
+Version **0.7.5** uses the Python package `battery_data_steward`. Install the
 matching release in a fresh virtual environment:
 
 ```bash
-python -m pip install "battery-data-steward==0.7.4"
+python -m pip install "battery-data-steward==0.7.5"
 ```
 
 Optional extras are available for additional input formats:
 
 ```bash
-python -m pip install "battery-data-steward[yaml]==0.7.4"
-python -m pip install "battery-data-steward[matlab]==0.7.4"
-python -m pip install "battery-data-steward[mpr]==0.7.4"
+python -m pip install "battery-data-steward[yaml]==0.7.5"
+python -m pip install "battery-data-steward[matlab]==0.7.5"
+python -m pip install "battery-data-steward[mpr]==0.7.5"
 ```
 
 For development, install from the repository root with
@@ -356,9 +356,21 @@ bds convert lab_export.csv normalized.bds.csv --cycler generic --profile profile
 
 ## Intake Ambiguities and Accumulator Summaries
 
-Dotted dates such as `01.02.2023` are parsed day-first. Slash-separated dates
-retain month-first parsing with a warning; set `"date_order": "dayfirst"` or
-`"monthfirst"` in a mapping profile. Profiles also accept an explicit `encoding`
+Dotted dates such as `01.02.2023` are parsed day-first. For slash-separated
+dates without a declared `date_order`, BDS settles the order from the file when
+it can: a value above 12 in the first field means day-first, in the second field
+month-first; otherwise, where the date changes between consecutive records, the
+reading whose wall-clock step agrees with the elapsed test time is used. Each
+inference is recorded (`date-order-inferred`). When the file cannot settle it,
+dates are read month-first with a `date-order-ambiguous` warning; set
+`"date_order": "dayfirst"` or `"monthfirst"` in a mapping profile.
+
+When several columns look like cycle counters (Maccor's `Cycle P` and `Cycle C`),
+BDS keeps the aliased one and reports the others; a chosen column that holds one
+value while another counts up is a `cycle-column-constant` warning. Temperature
+columns that no alias names are read from header words (`Temperature Cell [degC]`
+as T1, `Temperature Chamber [degC]` as ambient) and recorded as
+`temperature-role-from-header` for a person to confirm. Profiles also accept an explicit `encoding`
 when automatic legacy encoding detection is uncertain. Ambiguous strings such
 as `"1,000"` are rejected rather than guessing whether a comma is a decimal or
 thousands separator. Set profile `"decimal_separator": ","` for decimal commas

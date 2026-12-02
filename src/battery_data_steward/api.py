@@ -289,6 +289,7 @@ def read_with_report(
     _extend_quality_warnings(result.warnings, checks)
 
     validation = validate(result.data, strict=strict)
+    validation.issues.extend(_reading_issues(result.metadata))
     validation.issues.extend(sampling.validation_issues)
     validation.issues.extend(_screen_validation_issues(checks))
     if strict and not validation.valid:
@@ -318,6 +319,12 @@ def read_with_report(
         unmapped_columns=list(result.metadata.get("unmapped_columns", [])),
     )
     return result.data, report
+
+
+def _reading_issues(metadata: dict[str, Any]) -> list[ValidationIssue]:
+    """The normaliser's findings about how the file was read (the day/month order of its dates, temperature roles
+    taken from header words, other cycle counters), moved from the adapter metadata into the validation issues."""
+    return [ValidationIssue(**issue) for issue in metadata.pop("reading_issues", [])]
 
 
 def convert(

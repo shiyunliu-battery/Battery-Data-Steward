@@ -580,8 +580,11 @@ explicit column units take precedence; unitless phase headers assume degrees
 with a warning. `convert_eis` retains notices in `ValidationReport.issues`.
 
 Time-series mapping profiles accept `date_order` (`dayfirst` or `monthfirst`),
-`encoding`, `decimal_separator` (`"."` or `","`), and `accumulator_reset_scope`. Dotted dates default to day-first;
-slash dates default to month-first with a warning. Headerless wide tables need
+`encoding`, `decimal_separator` (`"."` or `","`), and `accumulator_reset_scope`. Dotted dates default to day-first.
+Without a declared `date_order`, slash dates are read in the order the file shows (a field above 12, or agreement
+of wall-clock steps with the elapsed time where the date changes) and otherwise month-first with a warning; the
+outcome is in `report.metadata["date_order"]` (`order`, `source`: `profile`, `inferred`, `ambiguous` or
+`inconsistent`). Headerless wide tables need
 explicit column mappings. Unknown status labels preserve recorded current;
 source power is preserved with a warning if current values change sign.
 
