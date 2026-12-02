@@ -118,8 +118,13 @@ def _impedance_unit_key(unit: str) -> str:
 
 def _source_message(details: dict[str, Any]) -> str:
     columns = details["columns"]
+    made = details.get("generated", {})
+
+    def made_by(role: str) -> str:
+        return f" ({made[role]['how']})" if role in made else ""
+
     parts = [
-        f"frequency from {columns['frequency']!r} in {details['frequency_unit']} "
+        f"frequency from {columns['frequency']!r}{made_by('frequency')} in {details['frequency_unit']} "
         f"({details['frequency_unit_source']})"
     ]
     if details["form"] == "polar":
@@ -129,9 +134,15 @@ def _source_message(details: dict[str, Any]) -> str:
         )
     else:
         stored = details["imaginary_stored_as"]
+        if columns["real"] == columns["imaginary"] and {"real", "imaginary"} <= set(made):
+            read = f"real and imaginary parts from the complex values in {columns['real']!r}"
+        else:
+            read = (
+                f"real part from {columns['real']!r}{made_by('real')}, imaginary part from "
+                f"{columns['imaginary']!r}{made_by('imaginary')}"
+            )
         parts.append(
-            f"real part from {columns['real']!r}, imaginary part from {columns['imaginary']!r} "
-            f"stored as {stored}" + ("; its values were negated" if stored == "-Im(Z)" else "")
+            f"{read} stored as {stored}" + ("; its values were negated" if stored == "-Im(Z)" else "")
         )
     parts.append(f"impedance in {details['impedance_unit']} ({details['impedance_unit_source']})")
     if details["frequency_factor_to_hz"] != 1.0:
@@ -142,6 +153,30 @@ def _source_message(details: dict[str, Any]) -> str:
             how += f" (divided by the electrode area {details['electrode_area_cm2']:g} cm2)"
         parts.append(f"impedance {how} to give ohm")
     return "EIS source: " + "; ".join(parts) + "."
+
+
+def _source_columns(roles: dict[str, str], generated: dict[str, dict[str, str]]) -> dict[str, str]:
+    """The file's column behind each role: the column BDS read, or the one it generated that column from."""
+    return {role: generated.get(column, {}).get("from", column) for role, column in roles.items()}
+
+
+def _unit_header(column: str, generated: dict[str, dict[str, str]]) -> str:
+    """The header whose name may state the unit of ``column``: the file's own, not the name BDS gave it."""
+    return generated.get(column, {}).get("unit_header", column)
+
+
+def _unit_headers(columns: tuple[str, ...], generated: dict[str, dict[str, str]]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_unit_header(column, generated) for column in columns))
+
+
+def _generated_details(roles: dict[str, str], generated: dict[str, dict[str, str]]) -> dict[str, Any]:
+    """How BDS made each column it read from another column of the file, keyed by role."""
+    made = {
+        role: {"column": column, "from": generated[column]["from"], "how": generated[column]["how"]}
+        for role, column in roles.items()
+        if column in generated
+    }
+    return {"generated": made} if made else {}
 
 
 def read_eis(
@@ -181,8 +216,9 @@ def _read_eis(
         count = result.metadata.get(key, 0)
         if count:
             warnings.warn(f"EIS input cleanup: {key}={count}.", UserWarning, stacklevel=3)
-    raw = _add_frequency_values_from_sibling(input_path, result.data, notes)
-    return _normalize_eis_frame(raw, phase_unit=phase_unit, units=units, notes=notes)
+    generated: dict[str, dict[str, str]] = {}
+    raw = _add_frequency_values_from_sibling(input_path, result.data, notes, generated)
+    return _normalize_eis_frame(raw, phase_unit=phase_unit, units=units, notes=notes, generated=generated)
 
 
 def convert_eis(
@@ -299,8 +335,17 @@ def normalize_eis_frame(
 
 
 def _normalize_eis_frame(
-    raw: pl.DataFrame, *, phase_unit: str | None, units: _Units, notes: list[ValidationIssue]
+    raw: pl.DataFrame,
+    *,
+    phase_unit: str | None,
+    units: _Units,
+    notes: list[ValidationIssue],
+    generated: dict[str, dict[str, str]] | None = None,
 ) -> pl.DataFrame:
+    """``generated`` names the columns BDS added to ``raw`` from the file's own columns (a frequency looked up
+    in ``frequencies.csv``, the parts of a complex impedance), with the column each came from; the ``eis-source``
+    record then names the file's columns, not BDS's."""
+    generated = {} if generated is None else generated
     if phase_unit not in {None, "deg", "rad"}:
         raise ConversionError("phase_unit must be deg or rad.")
     raw = _clean_columns(raw)
@@ -322,7 +367,7 @@ def _normalize_eis_frame(
             stacklevel=2,
         )
     raw = filtered
-    raw = _expand_complex_impedance_column(raw)
+    raw = _expand_complex_impedance_column(raw, generated)
     freq_col = _find_column(
         raw.columns,
         (
@@ -414,7 +459,14 @@ def _normalize_eis_frame(
     if freq_col is None or zre_col is None or zim_col is None:
         if freq_col is not None and zmod_col is not None and phase_col is not None:
             return _normalize_eis_magnitude_phase_frame(
-                raw, freq_col, zmod_col, phase_col, phase_unit=phase_unit, units=units, notes=notes
+                raw,
+                freq_col,
+                zmod_col,
+                phase_col,
+                phase_unit=phase_unit,
+                units=units,
+                notes=notes,
+                generated=generated,
             )
         if freq_col is None and "FREQUENCY_ID" in raw.columns:
             raise ConversionError(
@@ -426,11 +478,17 @@ def _normalize_eis_frame(
             f"Raw columns: {raw.columns}"
         )
 
+    roles = {"frequency": freq_col, "real": zre_col, "imaginary": zim_col}
     details = {
         "form": "cartesian",
-        "columns": {"frequency": freq_col, "real": zre_col, "imaginary": zim_col},
-        "imaginary_stored_as": "-Im(Z)" if _is_negative_imaginary_column(zim_col) else "Im(Z)",
-        **units.details(freq_col, (zre_col, zim_col)),
+        "columns": _source_columns(roles, generated),
+        "imaginary_stored_as": "Im(Z)"
+        if zim_col in generated
+        else "-Im(Z)"
+        if _is_negative_imaginary_column(zim_col)
+        else "Im(Z)",
+        **units.details(_unit_header(freq_col, generated), _unit_headers((zre_col, zim_col), generated)),
+        **_generated_details(roles, generated),
     }
     f_factor = details["frequency_factor_to_hz"]
     z_factor = details["impedance_factor_to_ohm"]
@@ -491,11 +549,15 @@ def _normalize_eis_magnitude_phase_frame(
     phase_unit: str | None,
     units: _Units,
     notes: list[ValidationIssue],
+    generated: dict[str, dict[str, str]] | None = None,
 ) -> pl.DataFrame:
+    generated = {} if generated is None else generated
+    roles = {"frequency": freq_col, "magnitude": zmod_col, "phase": phase_col}
     details: dict[str, Any] = {
         "form": "polar",
-        "columns": {"frequency": freq_col, "magnitude": zmod_col, "phase": phase_col},
-        **units.details(freq_col, (zmod_col,)),
+        "columns": _source_columns(roles, generated),
+        **units.details(_unit_header(freq_col, generated), (zmod_col,)),
+        **_generated_details(roles, generated),
     }
     f_factor = details["frequency_factor_to_hz"]
     z_factor = details["impedance_factor_to_ohm"]
@@ -595,7 +657,10 @@ def _same_numeric_values(source: pl.Series, generated: pl.Series) -> bool:
 
 
 def _add_frequency_values_from_sibling(
-    path: Path, raw: pl.DataFrame, notes: list[ValidationIssue]
+    path: Path,
+    raw: pl.DataFrame,
+    notes: list[ValidationIssue],
+    generated: dict[str, dict[str, str]] | None = None,
 ) -> pl.DataFrame:
     if "Frequency_Hz" in raw.columns or "FREQUENCY_VALUE" in raw.columns:
         return raw
@@ -636,10 +701,18 @@ def _add_frequency_values_from_sibling(
             },
         )
     )
+    if generated is not None:
+        generated["Frequency_Hz"] = {
+            "from": "FREQUENCY_ID",
+            "how": f"looked up in {frequency_path.name}, column FREQUENCY_VALUE",
+            "unit_header": "FREQUENCY_VALUE",
+        }
     return raw.with_columns(pl.Series("Frequency_Hz", [mapping[key] for key in keys], dtype=pl.Float64))
 
 
-def _expand_complex_impedance_column(raw: pl.DataFrame) -> pl.DataFrame:
+def _expand_complex_impedance_column(
+    raw: pl.DataFrame, generated: dict[str, dict[str, str]] | None = None
+) -> pl.DataFrame:
     if "IMPEDANCE_VALUE" not in raw.columns:
         return raw
     parsed = [_parse_complex(value) for value in raw["IMPEDANCE_VALUE"].to_list()]
@@ -647,6 +720,13 @@ def _expand_complex_impedance_column(raw: pl.DataFrame) -> pl.DataFrame:
         return raw
     zre = [None if value is None else value.real for value in parsed]
     zim = [None if value is None else value.imag for value in parsed]
+    if generated is not None:
+        for name, part in (("Zre_exp_Ohm", "real"), ("Zim_exp_Ohm", "imaginary")):
+            generated[name] = {
+                "from": "IMPEDANCE_VALUE",
+                "how": f"the {part} part of each complex value",
+                "unit_header": "IMPEDANCE_VALUE",
+            }
     return raw.with_columns(
         pl.Series("Zre_exp_Ohm", zre, dtype=pl.Float64),
         pl.Series("Zim_exp_Ohm", zim, dtype=pl.Float64),
@@ -694,7 +774,7 @@ def _parse_float(value: Any) -> float | None:
 def _parse_complex(value: Any) -> complex | None:
     if value is None:
         return None
-    text = str(value).strip().strip("()").replace("i", "j")
+    text = str(value).strip().strip("()").replace("i", "j").replace(" ", "").replace("+-", "-")
     try:
         number = complex(text)
     except ValueError:
