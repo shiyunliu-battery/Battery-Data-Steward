@@ -1,0 +1,209 @@
+"""Declared EIS units, the electrode area, and the record of how each EIS file was read."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import battery_data_steward as bds
+from battery_data_steward.exceptions import ConversionError
+
+
+def _write(path, text):
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _issues(report, code):
+    return [issue for issue in report.issues if issue.code == code]
+
+
+def _source(report):
+    (issue,) = _issues(report, "eis-source")
+    assert issue.level == "info"
+    return issue.details
+
+
+def test_declared_kilohertz_scales_a_generic_frequency_column(tmp_path):
+    hz = _write(tmp_path / "hz.csv", "Frequency,Zre,Zim\n1000,0.1,-0.01\n1,0.4,-0.05\n")
+    khz = _write(tmp_path / "khz.csv", "Frequency,Zre,Zim\n1,0.1,-0.01\n0.001,0.4,-0.05\n")
+
+    in_hz = bds.read_eis(hz)
+    in_khz = bds.read_eis(khz, frequency_unit="kHz")
+
+    assert in_khz["Frequency_Hz"].to_list() == pytest.approx(in_hz["Frequency_Hz"].to_list())
+    assert in_khz["Zre_exp_Ohm"].to_list() == in_hz["Zre_exp_Ohm"].to_list()
+
+    report = bds.convert_eis(khz, tmp_path / "out.csv", frequency_unit="kHz")
+    source = _source(report)
+    assert source["frequency_unit"] == "kHz"
+    assert source["frequency_unit_source"] == "declared"
+    assert source["frequency_factor_to_hz"] == 1000.0
+    assert "multiplied by 1000" in _issues(report, "eis-source")[0].message
+
+
+def test_undeclared_generic_units_are_recorded_as_assumed(tmp_path):
+    path = _write(tmp_path / "plain.csv", "Frequency,Zre,Zim\n10,0.1,-0.01\n1,0.2,-0.02\n")
+
+    source = _source(bds.convert_eis(path, tmp_path / "out.csv"))
+
+    assert source["frequency_unit"] == "Hz"
+    assert source["frequency_unit_source"] == "assumed"
+    assert source["impedance_unit"] == "Ohm"
+    assert source["impedance_unit_source"] == "assumed"
+
+
+def test_a_declaration_that_contradicts_the_header_is_refused(tmp_path):
+    path = _write(tmp_path / "labelled.csv", "Frequency (Hz),Re(Z)/Ohm,Im(Z)/Ohm\n10,0.1,-0.01\n")
+
+    with pytest.raises(ConversionError, match="labelled in Hz"):
+        bds.read_eis(path, frequency_unit="kHz")
+    with pytest.raises(ConversionError, match="labelled in ohm"):
+        bds.read_eis(path, impedance_unit="mOhm")
+    # agreeing declarations are accepted and the header is named as the source
+    source = _source(bds.convert_eis(path, tmp_path / "out.csv", frequency_unit="Hz", impedance_unit="Ohm"))
+    assert source["frequency_unit_source"] == "header"
+    assert source["impedance_unit_source"] == "header"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"frequency_unit": "khz"}, "frequency_unit must be one of"),
+        ({"impedance_unit": "ohm/cm"}, "impedance_unit must be one of"),
+        ({"impedance_unit": "Ohm*cm2"}, "positive electrode_area_cm2"),
+        ({"impedance_unit": "Ohm*cm2", "electrode_area_cm2": 0.0}, "positive electrode_area_cm2"),
+        ({"electrode_area_cm2": 2.0}, "only with an area-specific"),
+        ({"impedance_unit": "Ohm", "electrode_area_cm2": 2.0}, "only with an area-specific"),
+    ],
+)
+def test_invalid_unit_declarations_are_refused(tmp_path, kwargs, message):
+    path = _write(tmp_path / "plain.csv", "Frequency,Zre,Zim\n10,0.1,-0.01\n")
+
+    with pytest.raises(ConversionError, match=message):
+        bds.read_eis(path, **kwargs)
+
+
+def test_milliohm_and_area_specific_impedance_are_given_in_ohm(tmp_path):
+    absolute = _write(tmp_path / "abs.csv", "Frequency,Zre,Zim\n10,0.1,-0.01\n")
+    milliohm = _write(tmp_path / "mohm.csv", "Frequency,Zre,Zim\n10,100,-10\n")
+    specific = _write(tmp_path / "asi.csv", "Frequency,Zre,Zim\n10,0.2,-0.02\n")
+
+    reference = bds.read_eis(absolute)
+    for path, kwargs in (
+        (milliohm, {"impedance_unit": "mOhm"}),
+        (specific, {"impedance_unit": "Ohm cm²", "electrode_area_cm2": 2.0}),
+    ):
+        frame = bds.read_eis(path, **kwargs)
+        assert frame["Zre_exp_Ohm"].to_list() == pytest.approx(reference["Zre_exp_Ohm"].to_list())
+        assert frame["Zim_exp_Ohm"].to_list() == pytest.approx(reference["Zim_exp_Ohm"].to_list())
+
+    source = _source(
+        bds.convert_eis(specific, tmp_path / "out.csv", impedance_unit="Ohm*cm2", electrode_area_cm2=2.0)
+    )
+    assert source["impedance_unit"] == "Ohm*cm2"
+    assert source["electrode_area_cm2"] == 2.0
+    assert source["impedance_factor_to_ohm"] == pytest.approx(0.5)
+
+
+def test_magnitude_and_phase_inputs_use_the_declared_units(tmp_path):
+    path = _write(tmp_path / "polar.csv", "Frequency,Zmod,Phase(deg)\n2,100,0\n0.5,200,-90\n")
+
+    frame = bds.read_eis(path, frequency_unit="kHz", impedance_unit="mOhm")
+
+    assert frame["Frequency_Hz"].to_list() == pytest.approx([2000.0, 500.0])
+    assert frame["Zre_exp_Ohm"].to_list() == pytest.approx([0.1, 0.0], abs=1e-12)
+    assert frame["Zim_exp_Ohm"].to_list() == pytest.approx([0.0, -0.2])
+    source = _source(bds.convert_eis(path, tmp_path / "out.csv", frequency_unit="kHz", impedance_unit="mOhm"))
+    assert source["form"] == "polar"
+    assert source["phase_unit"] == "deg"
+    assert source["phase_unit_source"] == "header"
+
+
+def test_the_stored_imaginary_sign_is_recorded_per_file(tmp_path):
+    negative = _write(tmp_path / "neg.csv", "Frequency,Zre,-Im(Z)\n10,0.1,0.01\n")
+    positive = _write(tmp_path / "pos.csv", "Frequency,Zre,Im(Z)\n10,0.1,-0.01\n")
+
+    negative_report = bds.convert_eis(negative, tmp_path / "a.csv")
+    positive_report = bds.convert_eis(positive, tmp_path / "b.csv")
+
+    assert _source(negative_report)["imaginary_stored_as"] == "-Im(Z)"
+    assert _source(positive_report)["imaginary_stored_as"] == "Im(Z)"
+    assert bds.read_eis(negative)["Zim_exp_Ohm"].to_list() == bds.read_eis(positive)["Zim_exp_Ohm"].to_list()
+
+
+def _lookup_files(tmp_path, second_frequency="0.1"):
+    impedance = _write(
+        tmp_path / "impedance.csv",
+        "MEASURE_ID,FREQUENCY_ID,IMPEDANCE_VALUE\nm1,0,(0.11-0.005j)\nm1,1,(0.12-0.006j)\n",
+    )
+    _write(tmp_path / "frequencies.csv", f"FREQUENCY_ID,FREQUENCY_VALUE\n0,0.05\n1,{second_frequency}\n")
+    return impedance
+
+
+def test_a_frequency_lookup_file_is_recorded_with_its_digest(tmp_path):
+    impedance = _lookup_files(tmp_path)
+
+    report = bds.convert_eis(impedance, tmp_path / "out.csv")
+    (lookup,) = _issues(report, "eis-frequency-lookup")
+
+    assert lookup.level == "info"
+    assert lookup.details["file"] == "frequencies.csv"
+    assert len(lookup.details["sha256"]) == 64
+    assert lookup.details["role"] == "frequency lookup"
+    assert json.loads(report.to_json())["issues"]  # serializable with details
+
+    first = lookup.details["sha256"]
+    _lookup_files(tmp_path, second_frequency="0.2")
+    changed = bds.convert_eis(impedance, tmp_path / "out.csv")
+    assert _issues(changed, "eis-frequency-lookup")[0].details["sha256"] != first
+
+
+def test_a_missing_or_incomplete_frequency_lookup_is_refused(tmp_path):
+    impedance = _lookup_files(tmp_path)
+    _write(tmp_path / "frequencies.csv", "FREQUENCY_ID,FREQUENCY_VALUE\n0,0.05\n")
+    with pytest.raises(ConversionError, match="no frequency value for FREQUENCY_ID 1"):
+        bds.read_eis(impedance)
+
+    (tmp_path / "frequencies.csv").unlink()
+    with pytest.raises(ConversionError, match=r"no frequencies\.csv"):
+        bds.read_eis(impedance)
+
+
+def test_issues_without_details_serialize_as_before():
+    issue = bds.reports.ValidationIssue("warning", "code", "message")
+
+    assert issue.to_dict() == {"level": "warning", "code": "code", "message": "message", "column": None}
+
+
+def test_the_command_line_accepts_declared_units(tmp_path):
+    import subprocess
+    import sys
+
+    raw = _write(tmp_path / "asi.csv", "Frequency,Zre,Zim\n1,0.2,-0.02\n")
+    out = tmp_path / "out.csv"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "battery_data_steward.cli",
+            "convert-eis",
+            str(raw),
+            str(out),
+            "--frequency-unit",
+            "kHz",
+            "--impedance-unit",
+            "Ohm*cm2",
+            "--electrode-area-cm2",
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    report = json.loads(completed.stdout)
+    (source,) = [issue for issue in report["issues"] if issue["code"] == "eis-source"]
+    assert source["details"]["frequency_factor_to_hz"] == 1000.0
+    assert bds.read_eis(out)["Zre_exp_Ohm"].to_list() == pytest.approx([0.1])

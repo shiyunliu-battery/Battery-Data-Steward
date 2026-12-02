@@ -95,12 +95,30 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
 
 
 def read_eis(
-    path: str | Path, *, sheet: str | int | None = None, phase_unit: str | None = None
+    path: str | Path,
+    *,
+    sheet: str | int | None = None,
+    phase_unit: str | None = None,
+    frequency_unit: str | None = None,
+    impedance_unit: str | None = None,
+    electrode_area_cm2: float | None = None,
 ) -> pl.DataFrame:
-    """Read EIS data into an eisfit-compatible standardized table."""
+    """Read EIS data into an eisfit-compatible standardized table.
+
+    ``frequency_unit`` (Hz, kHz, MHz, mHz) and ``impedance_unit`` (Ohm, mOhm, kOhm, or the
+    area-specific Ohm*cm2, mOhm*cm2, kOhm*cm2 with ``electrode_area_cm2``) declare the
+    units of columns whose headers name none; a header that names another unit is refused.
+    """
     input_path = Path(path)
     _ensure_input_file(input_path)
-    return _read_eis(input_path, sheet=sheet, phase_unit=phase_unit)
+    return _read_eis(
+        input_path,
+        sheet=sheet,
+        phase_unit=phase_unit,
+        frequency_unit=frequency_unit,
+        impedance_unit=impedance_unit,
+        electrode_area_cm2=electrode_area_cm2,
+    )
 
 
 def validate_eis(df: pl.DataFrame) -> ValidationReport:
@@ -674,12 +692,29 @@ def convert_eis(
     format: str = "csv",
     sheet: str | int | None = None,
     phase_unit: str | None = None,
+    frequency_unit: str | None = None,
+    impedance_unit: str | None = None,
+    electrode_area_cm2: float | None = None,
 ) -> ValidationReport:
-    """Convert an EIS file to an eisfit-compatible standardized table."""
+    """Convert an EIS file to an eisfit-compatible standardized table.
+
+    Declared units are as in :func:`read_eis`. The report records how the table was read
+    (``eis-source``) and any lookup file it depends on (``eis-frequency-lookup``) as
+    ``info`` issues with structured ``details``.
+    """
     input_path = Path(input_path)
     _ensure_input_file(input_path)
     try:
-        return _convert_eis(input_path, output_path, format=format, sheet=sheet, phase_unit=phase_unit)
+        return _convert_eis(
+            input_path,
+            output_path,
+            format=format,
+            sheet=sheet,
+            phase_unit=phase_unit,
+            frequency_unit=frequency_unit,
+            impedance_unit=impedance_unit,
+            electrode_area_cm2=electrode_area_cm2,
+        )
     except BatteryDataStewardError:
         raise
     except OSError as exc:

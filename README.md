@@ -321,7 +321,12 @@ the five standardized impedance columns. Errors identify a parsed table row, not
 line. Explicit `deg` or `rad` phase labels determine the unit. Unitless `Zphz`,
 `Zphase`, and `Phase` headers assume degrees with a warning; use
 `read_eis(path, phase_unit="rad")` or `bds convert-eis ... --phase-unit rad` to
-override that assumption. Conversion reports retain these notices.
+override that assumption. Frequency and impedance headers without units are read as
+Hz and ohm unless `frequency_unit` / `impedance_unit` (`--frequency-unit`,
+`--impedance-unit`) declare otherwise; area-specific impedance (`Ohm*cm2`) also needs
+`electrode_area_cm2`. Conversion reports retain these notices and record, per file,
+the columns, units, imaginary sign and any `frequencies.csv` lookup (with its SHA-256)
+used to build the table.
 
 `read()` and `convert()` are time-series entry points. `batch` and
 `batch_convert()` can route mixed directories and archives that contain

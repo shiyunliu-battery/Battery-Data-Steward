@@ -42,9 +42,13 @@ class ValidationIssue:
     code: str
     message: str
     column: str | None = None
+    details: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return _clean(asdict(self))
+        record = _clean(asdict(self))
+        if record.get("details") is None:
+            record.pop("details", None)
+        return record
 
 
 @dataclass
