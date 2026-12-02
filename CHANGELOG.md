@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Read temperature columns recorded in kelvin. A header that names a known temperature
+  column with a kelvin unit (`Temperature_K`, `Temperature (K)`, `Temperature[K]`,
+  `Temperature/K`, `Temperature (kelvin)`) is mapped to the same canonical column as its
+  Celsius form, and its values are converted by -273.15; the column's provenance records
+  `source_unit="K"` and the transform. Before, such a header was left unmapped, and a profile
+  that mapped one to a Celsius column kept the kelvin values as degrees Celsius.
+- A temperature column whose stated unit is neither Celsius nor kelvin (for example
+  `degF`) is kept as recorded, with a warning naming the column and its unit, instead of
+  being treated as Celsius without notice.
+
 ## 0.7.2 - 2026-11-28
 
 - Avoid identifying generic cycling exports as Arbin based only on shared

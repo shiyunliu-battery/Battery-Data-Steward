@@ -66,6 +66,8 @@ def normalize_raw_frame(
         label = spec.label
         candidates = tuple(profile_map.get(label, ())) + tuple(aliases.get(label, ())) + aliases_for(label)
         source = _find_column(raw.columns, candidates)
+        if source is None and spec.unit == "degC":
+            source = _find_kelvin_column(raw.columns, candidates, state.used_columns)
         if source is None:
             continue
         series, source_unit, transform = _convert_column(
@@ -78,6 +80,16 @@ def normalize_raw_frame(
         output[label] = series.alias(label)
         state.used_columns.add(source)
         state.provenance.append(ColumnProvenance(label, source, source_unit=source_unit, transform=transform))
+        if (
+            spec.unit == "degC"
+            and source_unit
+            and not source_unit.isdigit()
+            and _celsius_offset(source_unit) is None
+        ):
+            state.warnings.append(
+                f"Temperature column {source!r} states the unit {source_unit!r}, which is neither Celsius nor kelvin; "
+                "its values are kept as recorded. Verify the unit before using the temperature."
+            )
 
     if (profile or {}).get("date_order") is None:
         time_sources = {
@@ -327,6 +339,48 @@ def _find_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
     return None
 
 
+_KELVIN_SUFFIX = re.compile(
+    r"^(?P<base>.*?[A-Za-z0-9\])])\s*(?:[_ ]\s*K|\(\s*K\s*\)|\[\s*K\s*\]|/\s*K|[_ (\[/]\s*kelvin\s*[)\]]?)$",
+    flags=re.IGNORECASE,
+)
+
+
+def _kelvin_base(header: str) -> str | None:
+    """The name of a temperature header that states kelvin (``Temperature_K``, ``T (K)``, ``Temp/K``,
+    ``Temperature [kelvin]``), without the unit; None for any other header."""
+    match = _KELVIN_SUFFIX.match(str(header).strip())
+    if match is None:
+        return None
+    return match.group("base").strip() or None
+
+
+def _find_kelvin_column(columns: list[str], candidates: tuple[str, ...], used: set[str]) -> str | None:
+    """A header that names one of ``candidates`` with a kelvin unit, for a Celsius column that no header
+    matched as written. Only the unit part differs from a known alias; the values are converted later."""
+    for column in columns:
+        if column in used:
+            continue
+        base = _kelvin_base(column)
+        if base is not None and _find_column([base], candidates) is not None:
+            return column
+    return None
+
+
+def _celsius_offset(unit: str | None) -> float | None:
+    """What to add to a temperature in ``unit`` to give degrees Celsius: 0 for Celsius, -273.15 for kelvin,
+    None for a unit this module does not convert."""
+    if unit is None:
+        return 0.0
+    key = re.sub(
+        r"[^a-z]", "", unit.lower()
+    )  # ASCII letters only: "°C", "Â°C" (mis-decoded) and "deg C" all give c
+    if key in {"c", "degc", "celsius", "degcelsius"}:
+        return 0.0
+    if key in {"k", "kelvin"}:
+        return -273.15
+    return None
+
+
 def _convert_column(
     series: pl.Series,
     source: str,
@@ -337,6 +391,14 @@ def _convert_column(
 ) -> tuple[pl.Series, str | None, str | None]:
     unit = _source_unit(source)
     target_unit = LABEL_TO_SPEC[label].unit
+    if target_unit == "degC":
+        if _kelvin_base(source) is not None:
+            unit = "K"
+        numeric = _float_series(series, decimal_separator=decimal_separator)
+        offset = _celsius_offset(unit)
+        if offset:
+            return (numeric + offset).alias(series.name), unit, f"unit conversion K to degC ({offset:+g})"
+        return numeric, unit, "numeric"
     if label == "unix_time_s":
         numeric = _float_series(series, decimal_separator=decimal_separator)
         values = numeric.to_list()
