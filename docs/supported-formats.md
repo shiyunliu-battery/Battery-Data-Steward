@@ -58,7 +58,9 @@ representative validation coverage.
 
 Generic conversion is appropriate when the input table contains time, voltage,
 and current columns that can be recognized by built-in aliases or mapped with a
-profile.
+profile. Temperature columns are read in degrees Celsius; a header that states kelvin
+(`Temperature_K`, `Temperature (K)`, `Temperature/K`) is converted by -273.15, and
+any other stated temperature unit is kept as recorded with a warning.
 
 Supported generic families include:
 
