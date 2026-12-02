@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 - 2026-12-02
 
 - A declared `phase_unit` that contradicts a phase column labelled in degrees or
   radians (`Phase(rad)`, `Phase_deg`) is refused, as a contradicting frequency or
