@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 - 2026-12-02
 
 - Read temperature columns recorded in kelvin. A header that names a known temperature
   column with a kelvin unit (`Temperature_K`, `Temperature (K)`, `Temperature[K]`,
