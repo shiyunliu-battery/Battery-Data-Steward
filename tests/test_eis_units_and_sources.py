@@ -171,10 +171,17 @@ def test_a_missing_or_incomplete_frequency_lookup_is_refused(tmp_path):
         bds.read_eis(impedance)
 
 
-def test_issues_without_details_serialize_as_before():
+def test_issues_without_details_serialize_as_before(tmp_path):
     issue = bds.reports.ValidationIssue("warning", "code", "message")
 
     assert issue.to_dict() == {"level": "warning", "code": "code", "message": "message", "column": None}
+    report = bds.reports.ValidationReport(True, "eis-2026-05", 1, ["a"], [issue])
+    assert report.to_dict()["issues"] == [issue.to_dict()]
+    assert "details" not in json.dumps(report.to_dict())
+    # a conversion report nests validation issues too
+    path = _write(tmp_path / "cycling.csv", "test_time_s,current_a,voltage_v\n0,0,3.4\n1,0.1,3.5\n")
+    conversion = bds.convert(path, tmp_path / "out.csv", strict=False)
+    assert '"details": null' not in json.dumps(conversion.to_dict())
 
 
 def test_the_command_line_accepts_declared_units(tmp_path):
