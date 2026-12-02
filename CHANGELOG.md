@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.6 - 2026-12-02
 
 - The `eis-source` record of a file whose frequencies come from a `frequencies.csv`
   lookup or whose impedance is written as complex values (`IMPEDANCE_VALUE`) names the
