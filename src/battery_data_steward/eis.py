@@ -155,6 +155,70 @@ def _source_message(details: dict[str, Any]) -> str:
     return "EIS source: " + "; ".join(parts) + "."
 
 
+#: How BDS made a column of its EIS table: ``read`` (the file's values as they are), ``converted`` (the file's values
+#: multiplied by a unit factor, or negated to undo a stored sign), ``looked_up`` (values a lookup table gives for an
+#: identifier column), ``parsed`` (a part of another column's values, such as the real part of a complex value),
+#: ``computed`` (calculated from other quantities). The first four carry the measured values; ``computed`` derives.
+OUTPUT_KINDS = ("read", "converted", "looked_up", "parsed", "computed")
+
+
+def _from_file(
+    column: str, generated: dict[str, dict[str, str]], factor: float, unit: str, negated: bool = False
+) -> dict[str, Any]:
+    """How a BDS column taken from one column of the file was made."""
+    made = generated.get(column)
+    if made is not None:
+        kind = "looked_up" if "looked up" in made["how"] else "parsed"
+        steps = [made["how"]]
+        source = made["from"]
+    else:
+        kind, steps, source = "read", [], column
+    if negated:
+        steps.append("negated (the file stores -Im(Z))")
+    if factor != 1.0:
+        steps.append(f"multiplied by {factor:g} to give {unit}")
+    if kind == "read" and steps:
+        kind = "converted"
+    return {"from": [source], "kind": kind, "how": "; ".join(steps) if steps else "as recorded"}
+
+
+def _cartesian_outputs(
+    roles: dict[str, str], details: dict[str, Any], generated: dict[str, dict[str, str]]
+) -> dict[str, dict[str, Any]]:
+    f_factor, z_factor = details["frequency_factor_to_hz"], details["impedance_factor_to_ohm"]
+    negated = details["imaginary_stored_as"] == "-Im(Z)"
+    return {
+        "Frequency_Hz": _from_file(roles["frequency"], generated, f_factor, "Hz"),
+        "Zre_exp_Ohm": _from_file(roles["real"], generated, z_factor, "ohm"),
+        "Zim_exp_Ohm": _from_file(roles["imaginary"], generated, z_factor, "ohm", negated=negated),
+        "-Zim_exp_Ohm": {"from": ["Zim_exp_Ohm"], "kind": "computed", "how": "-Zim_exp_Ohm"},
+        "Phase_exp_deg": {
+            "from": ["Zre_exp_Ohm", "Zim_exp_Ohm"],
+            "kind": "computed",
+            "how": "atan2(Zim_exp_Ohm, Zre_exp_Ohm), in degrees",
+        },
+    }
+
+
+def _polar_outputs(
+    roles: dict[str, str], details: dict[str, Any], generated: dict[str, dict[str, str]]
+) -> dict[str, dict[str, Any]]:
+    magnitude = _source_columns({"magnitude": roles["magnitude"]}, generated)["magnitude"]
+    phase = _source_columns({"phase": roles["phase"]}, generated)["phase"]
+    radians = details["phase_unit"] == "rad"
+    return {
+        "Frequency_Hz": _from_file(roles["frequency"], generated, details["frequency_factor_to_hz"], "Hz"),
+        "Zre_exp_Ohm": {"from": [magnitude, phase], "kind": "computed", "how": "|Z| cos(phase)"},
+        "Zim_exp_Ohm": {"from": [magnitude, phase], "kind": "computed", "how": "|Z| sin(phase)"},
+        "-Zim_exp_Ohm": {"from": ["Zim_exp_Ohm"], "kind": "computed", "how": "-Zim_exp_Ohm"},
+        "Phase_exp_deg": {
+            "from": [phase],
+            "kind": "converted" if radians else "read",
+            "how": "converted from radians to degrees" if radians else "as recorded, in degrees",
+        },
+    }
+
+
 def _source_columns(roles: dict[str, str], generated: dict[str, dict[str, str]]) -> dict[str, str]:
     """The file's column behind each role: the column BDS read, or the one it generated that column from."""
     return {role: generated.get(column, {}).get("from", column) for role, column in roles.items()}
@@ -497,6 +561,7 @@ def _normalize_eis_frame(
     zim = [None if value is None else value * z_factor for value in _float_values(raw[zim_col])]
     if details["imaginary_stored_as"] == "-Im(Z)":
         zim = [None if value is None else -value for value in zim]
+    details["outputs"] = _cartesian_outputs(roles, details, generated)
 
     computed: dict[str, list[float]] = {name: [] for name in EIS_GENERATED_COLUMNS}
     for index, (f_value, zr_value, zi_value) in enumerate(zip(freq, zre, zim, strict=True)):
@@ -613,6 +678,7 @@ def _normalize_eis_magnitude_phase_frame(
     if not computed["Frequency_Hz"]:
         raise ConversionError("No valid EIS rows found after magnitude/phase normalization.")
     details["phase_unit"] = "deg" if phase_in_degrees else "rad"
+    details["outputs"] = _polar_outputs(roles, details, generated)
     notes.append(ValidationIssue("info", "eis-source", _source_message(details), details=details))
     return _assemble_eis_frame(computed, raw, used_columns={freq_col, zmod_col, phase_col})
 
@@ -718,19 +784,40 @@ def _expand_complex_impedance_column(
     parsed = [_parse_complex(value) for value in raw["IMPEDANCE_VALUE"].to_list()]
     if not any(value is not None for value in parsed):
         return raw
-    zre = [None if value is None else value.real for value in parsed]
-    zim = [None if value is None else value.imag for value in parsed]
-    if generated is not None:
-        for name, part in (("Zre_exp_Ohm", "real"), ("Zim_exp_Ohm", "imaginary")):
+    parts = {
+        "Zre_exp_Ohm": ("real", [None if value is None else value.real for value in parsed]),
+        "Zim_exp_Ohm": ("imaginary", [None if value is None else value.imag for value in parsed]),
+    }
+    added = []
+    for name, (part, values) in parts.items():
+        if name in raw.columns:
+            # the file gives this part twice: its own column is kept when the two agree, and the file refused when
+            # they do not (BDS cannot tell which representation is right)
+            row = _first_disagreement(_float_values(raw[name]), values)
+            if row is not None:
+                raise ConversionError(
+                    f"The file gives the impedance twice, as complex values in 'IMPEDANCE_VALUE' and in {name!r}, "
+                    f"and the {part} parts disagree at parsed table row {row + 1}; keep one representation."
+                )
+            continue
+        added.append(pl.Series(name, values, dtype=pl.Float64))
+        if generated is not None:
             generated[name] = {
                 "from": "IMPEDANCE_VALUE",
                 "how": f"the {part} part of each complex value",
                 "unit_header": "IMPEDANCE_VALUE",
             }
-    return raw.with_columns(
-        pl.Series("Zre_exp_Ohm", zre, dtype=pl.Float64),
-        pl.Series("Zim_exp_Ohm", zim, dtype=pl.Float64),
-    )
+    return raw.with_columns(added) if added else raw
+
+
+def _first_disagreement(left: list[float | None], right: list[float | None]) -> int | None:
+    """The first row where two columns of numbers differ (a missing value differs from a number), or None."""
+    for index, (a, b) in enumerate(zip(left, right, strict=True)):
+        if (a is None) != (b is None) or (
+            a is not None and b is not None and not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+        ):
+            return index
+    return None
 
 
 def _clean_columns(df: pl.DataFrame) -> pl.DataFrame:
