@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.5 - 2026-12-02
+
+- Slash-separated dates without a declared `date_order` are read in the order the file
+  shows. A value above 12 in the first field means day-first, in the second field
+  month-first; when every day and month is 12 or less, the reading whose wall-clock step
+  agrees with the elapsed test time where the date changes between consecutive records is
+  used. Each inference is an info issue (`date-order-inferred`) with its evidence, and
+  `report.metadata["date_order"]` records the order and how it was settled. A file that
+  cannot settle the order is still read month-first, now with a `date-order-ambiguous`
+  warning issue as well as the text warning; dates that fit no single order give
+  `date-order-inconsistent`. Before, such dates were always read month-first, so a
+  day-first file with no day above 12 got wrong timestamps with only a text warning.
+- Other columns that look like cycle counters beside the one read as `cycle_index` are
+  reported: `cycle-column-constant` (warning) when the chosen column holds one value while
+  another counts up, as with Maccor's `Cycle P` and `Cycle C`; `cycle-column-alternatives`
+  (info) otherwise. The chosen column is not changed; a profile that names
+  `columns.cycle_index` skips the check.
+- Temperature columns that no alias or profile names are mapped from words in their
+  headers: `cell`, `surface`, `battery`, `can`, `skin`, `body`, `tab` or `case` to
+  `temperature_t1_deg_c`, `chamber`, `ambient`, `oven`, `climate`, `environment`, `room`,
+  `air` or `enclosure` to `ambient_temperature_deg_c`. Each is recorded as
+  `temperature-role-from-header` (info) and in the column provenance; a role already filled
+  is left alone, and two headers claiming one role map neither
+  (`temperature-role-ambiguous`, warning).
+- These findings are validation issues in `read_with_report`, `convert` and the commands
+  built on them, so pipelines can branch on their codes.
+
 ## 0.7.4 - 2026-12-02
 
 - A declared `phase_unit` that contradicts a phase column labelled in degrees or

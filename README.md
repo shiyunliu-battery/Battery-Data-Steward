@@ -356,9 +356,21 @@ bds convert lab_export.csv normalized.bds.csv --cycler generic --profile profile
 
 ## Intake Ambiguities and Accumulator Summaries
 
-Dotted dates such as `01.02.2023` are parsed day-first. Slash-separated dates
-retain month-first parsing with a warning; set `"date_order": "dayfirst"` or
-`"monthfirst"` in a mapping profile. Profiles also accept an explicit `encoding`
+Dotted dates such as `01.02.2023` are parsed day-first. For slash-separated
+dates without a declared `date_order`, BDS settles the order from the file when
+it can: a value above 12 in the first field means day-first, in the second field
+month-first; otherwise, where the date changes between consecutive records, the
+reading whose wall-clock step agrees with the elapsed test time is used. Each
+inference is recorded (`date-order-inferred`). When the file cannot settle it,
+dates are read month-first with a `date-order-ambiguous` warning; set
+`"date_order": "dayfirst"` or `"monthfirst"` in a mapping profile.
+
+When several columns look like cycle counters (Maccor's `Cycle P` and `Cycle C`),
+BDS keeps the aliased one and reports the others; a chosen column that holds one
+value while another counts up is a `cycle-column-constant` warning. Temperature
+columns that no alias names are read from header words (`Temperature Cell [degC]`
+as T1, `Temperature Chamber [degC]` as ambient) and recorded as
+`temperature-role-from-header` for a person to confirm. Profiles also accept an explicit `encoding`
 when automatic legacy encoding detection is uncertain. Ambiguous strings such
 as `"1,000"` are rejected rather than guessing whether a comma is a decimal or
 thousands separator. Set profile `"decimal_separator": ","` for decimal commas

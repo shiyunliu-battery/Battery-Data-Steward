@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, timedelta
 from itertools import pairwise
 from typing import Any
@@ -14,7 +14,7 @@ import polars as pl
 
 from ..exceptions import ConversionError
 from ..profiles import profile_column_map
-from ..reports import ColumnProvenance
+from ..reports import ColumnProvenance, ValidationIssue
 from ..schema import (
     ALL_COLUMNS,
     CANONICAL_COLUMNS,
@@ -33,6 +33,8 @@ class NormalizationState:
     warnings: list[str]
     provenance: list[ColumnProvenance]
     used_columns: set[str]
+    # structured findings about how the file was read; read_with_report adds them to the validation issues
+    issues: list[ValidationIssue] = field(default_factory=list)
 
 
 def normalize_raw_frame(
@@ -61,6 +63,9 @@ def normalize_raw_frame(
     profile_map = profile_column_map(profile or {})
     state = NormalizationState(warnings=[], provenance=[], used_columns=set())
     output: dict[str, pl.Series] = {}
+    date_order, date_order_record = _resolve_date_order(
+        raw, profile or {}, profile_map, aliases, state, decimal_separator=decimal_separator
+    )
 
     for spec in CANONICAL_COLUMNS:
         label = spec.label
@@ -74,7 +79,7 @@ def normalize_raw_frame(
             raw[source],
             source,
             label,
-            date_order=(profile or {}).get("date_order"),
+            date_order=date_order,
             decimal_separator=decimal_separator,
         )
         output[label] = series.alias(label)
@@ -91,22 +96,11 @@ def normalize_raw_frame(
                 "its values are kept as recorded. Verify the unit before using the temperature."
             )
 
-    if (profile or {}).get("date_order") is None:
-        time_sources = {
-            item.source for item in state.provenance if item.column in {"unix_time_s", "date_time"}
-        }
-        if any(
-            re.match(r"^\d{1,2}/\d{1,2}/\d{4}", str(value))
-            for source in time_sources
-            if source in raw.columns
-            for value in raw[source].to_list()
-            if value is not None
-        ):
-            state.warnings.append(
-                "Slash-separated dates use month-first parsing unless profile date_order='dayfirst' is set; verify ambiguous source dates."
-            )
+    _map_temperature_roles(raw, output, state, decimal_separator=decimal_separator)
+    if "cycle_index" not in profile_map:  # a column the profile names was chosen by a person
+        _check_cycle_columns(raw, state, decimal_separator=decimal_separator)
     _split_undirected_accumulators(output, raw, state, decimal_separator=decimal_separator)
-    _derive_datetime_columns(output, raw, state, date_order=(profile or {}).get("date_order"))
+    _derive_datetime_columns(output, raw, state, date_order=date_order)
     _derive_test_time(output, state)
     raw_current = output.get("current_a")
     _apply_current_sign(output, raw, state, current_sign, raw_current_sign)
@@ -144,6 +138,8 @@ def normalize_raw_frame(
             "mapped_columns": sorted(state.used_columns),
             "unmapped_columns": unmapped,
             "accumulator_reset_scope": (profile or {}).get("accumulator_reset_scope", "unknown"),
+            **({"date_order": date_order_record} if date_order_record else {}),
+            "reading_issues": [issue.to_dict() for issue in state.issues],
         },
     )
 
@@ -441,20 +437,13 @@ def _derive_datetime_columns(
         values = output["date_time"].to_list()
         source = "date_time"
     else:
-        candidates = ("DateTime", "Datetime", "Date Time", "Realtime", "Absolute Time")
-        raw_source = _find_column(raw.columns, candidates)
+        raw_source = _find_column(raw.columns, DATE_FALLBACK_COLUMNS)
         if raw_source is None:
             return
         values = raw[raw_source].to_list()
         source = raw_source
 
     unix_values = _parse_unix_time(values, date_order=date_order)
-    if date_order is None and any(
-        re.match(r"^\d{1,2}/\d{1,2}/\d{4}", str(v)) for v in values if v is not None
-    ):
-        state.warnings.append(
-            "Slash-separated dates use month-first parsing unless profile date_order='dayfirst' is set; verify ambiguous source dates."
-        )
     if not any(v is not None for v in unix_values):
         state.warnings.append(f"Could not parse timestamps from {source}.")
         return
@@ -462,6 +451,374 @@ def _derive_datetime_columns(
     state.provenance.append(
         ColumnProvenance("unix_time_s", source, source_unit=None, transform="parsed UTC timestamp")
     )
+
+
+# -------------------------------------------------------------------- reading ambiguities
+# Columns read as wall-clock dates when no alias names a date column (also used by _derive_datetime_columns).
+DATE_FALLBACK_COLUMNS = ("DateTime", "Datetime", "Date Time", "Realtime", "Absolute Time")
+_SLASH_DATE = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{2,4})\b")
+# A date reading agrees with the elapsed time when, at the records where the date changes, the median difference
+# between its wall-clock step and the elapsed-time step is at most _DATE_AGREE_S, and the other reading's is at
+# least _DATE_DISAGREE_S. Reading day and month the wrong way round turns a one-day step into weeks or months.
+_DATE_AGREE_S = 3600.0
+_DATE_DISAGREE_S = 43200.0
+
+
+def _resolve_date_order(
+    raw: pl.DataFrame,
+    profile: dict[str, Any],
+    profile_map: dict[str, Any],
+    aliases: dict[str, tuple[str, ...]],
+    state: NormalizationState,
+    *,
+    decimal_separator: str | None = None,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """The day/month order for slash-separated dates (``06/02/2019``), and a record of how it was settled.
+
+    A declared ``date_order`` wins. Otherwise the file decides when it can: a value above 12 in the first field
+    means day first, in the second field month first. When every day and month is 12 or less, the two readings
+    are compared with the elapsed test time where the date changes between consecutive records; the reading whose
+    wall-clock steps agree with the elapsed steps is used. When the file cannot settle it (no date changes, no
+    elapsed time, or both readings fit), dates are read month first, as before, and a warning says so. Each outcome
+    is recorded as a validation issue (``date-order-inferred``, ``date-order-ambiguous`` or
+    ``date-order-inconsistent``)."""
+    declared = profile.get("date_order")
+    if declared is not None:
+        return declared, {"order": declared, "source": "profile"}
+    column = _slash_date_column(raw, profile_map, aliases)
+    if column is None:
+        return None, None
+    texts = [str(value) for value in raw[column].to_list() if value is not None]
+    matches = [match for match in (_SLASH_DATE.match(text) for text in texts) if match]
+    first_high = next((m.group(0).strip() for m in matches if int(m.group(1)) > 12), None)
+    second_high = next((m.group(0).strip() for m in matches if int(m.group(2)) > 12), None)
+
+    if first_high and second_high:
+        message = (
+            f"Dates in {column!r} put a value above 12 in the first field ({first_high!r}) and in the second "
+            f"({second_high!r}), so no single day/month order fits them; each date was parsed on its own (month first where it can be). "
+            "Check the source and set date_order in the profile."
+        )
+        state.warnings.append(message)
+        state.issues.append(
+            ValidationIssue(
+                "warning",
+                "date-order-inconsistent",
+                message,
+                column,
+                {"column": column, "day_first_example": first_high, "month_first_example": second_high},
+            )
+        )
+        return None, {"order": None, "source": "inconsistent", "column": column}
+    if first_high or second_high:
+        order = "dayfirst" if first_high else "monthfirst"
+        example = first_high or second_high
+        field_name = "first" if first_high else "second"
+        message = f"Dates in {column!r} were read {_ORDER_TEXT[order]}: {example!r} has a value above 12 in the {field_name} field."
+        state.issues.append(
+            ValidationIssue(
+                "info",
+                "date-order-inferred",
+                message,
+                column,
+                {
+                    "column": column,
+                    "order": order,
+                    "basis": f"a value above 12 in the {field_name} field",
+                    "example": example,
+                },
+            )
+        )
+        return order, {"order": order, "source": "inferred", "column": column, "basis": "value above 12"}
+
+    if all(int(m.group(1)) == int(m.group(2)) for m in matches):
+        return None, None  # every day equals its month, so both orders read the same dates
+    values = raw[column].to_list()
+    elapsed_column = _find_column(
+        raw.columns,
+        tuple(profile_map.get("test_time_s", ()))
+        + tuple(aliases.get("test_time_s", ()))
+        + aliases_for("test_time_s"),
+    )
+    mismatch: dict[str, float] = {}
+    transitions = 0
+    if elapsed_column is not None:
+        elapsed, _, _ = _convert_column(
+            raw[elapsed_column], elapsed_column, "test_time_s", decimal_separator=decimal_separator
+        )
+        elapsed_values = elapsed.to_list()
+        days = [_date_part(value) for value in values]
+        # consecutive records where the date changes and the test clock moved forward between them
+        pairs = [
+            i
+            for i in range(len(values) - 1)
+            if days[i] is not None
+            and days[i + 1] is not None
+            and days[i] != days[i + 1]
+            and _forward_step(elapsed_values[i], elapsed_values[i + 1]) is not None
+        ]
+        if pairs:
+            sample = [values[j] for i in pairs for j in (i, i + 1)]
+            steps: dict[str, list[float]] = {}
+            for order in ("dayfirst", "monthfirst"):
+                walls = _parse_unix_time(sample, date_order=order)
+                steps[order] = [
+                    abs((b - a) - step)
+                    for k, i in enumerate(pairs)
+                    if (a := walls[2 * k]) is not None
+                    and (b := walls[2 * k + 1]) is not None
+                    and (step := _forward_step(elapsed_values[i], elapsed_values[i + 1])) is not None
+                ]
+            transitions = min(len(found) for found in steps.values())
+            if transitions:
+                mismatch = {order: sorted(found)[len(found) // 2] for order, found in steps.items()}
+    if mismatch:
+        agree = [o for o, m in mismatch.items() if m <= _DATE_AGREE_S]
+        disagree = [o for o, m in mismatch.items() if m >= _DATE_DISAGREE_S]
+        if len(agree) == 1 and len(disagree) == 1:
+            order = agree[0]
+            message = (
+                f"Dates in {column!r} were read {_ORDER_TEXT[order]}: where the date changes ({transitions} "
+                f"times), that reading's wall-clock steps agree with the elapsed time in {elapsed_column!r} "
+                f"(median difference {mismatch[order]:.0f} s; the other reading is off by {mismatch[disagree[0]]:.0f} s)."
+            )
+            state.issues.append(
+                ValidationIssue(
+                    "info",
+                    "date-order-inferred",
+                    message,
+                    column,
+                    {
+                        "column": column,
+                        "order": order,
+                        "basis": "agreement with the elapsed time",
+                        "elapsed_column": elapsed_column,
+                        "date_changes": transitions,
+                        "median_difference_s": {k: round(v, 3) for k, v in mismatch.items()},
+                    },
+                )
+            )
+            return order, {"order": order, "source": "inferred", "column": column, "basis": "elapsed time"}
+
+    reason = (
+        "the elapsed time does not tell the two readings apart"
+        if mismatch
+        else "the date never changes within the file"
+        if elapsed_column is not None
+        else "the file has no elapsed-time column to compare with"
+    )
+    message = (
+        f"Dates in {column!r} could be day-first or month-first: no day or month is above 12 and {reason}. "
+        "They were read month-first; set date_order in the profile if they are day-first."
+    )
+    state.warnings.append(message)
+    details: dict[str, Any] = {"column": column, "assumed": "monthfirst", "reason": reason}
+    if mismatch:
+        details["median_difference_s"] = {k: round(v, 3) for k, v in mismatch.items()}
+    state.issues.append(ValidationIssue("warning", "date-order-ambiguous", message, column, details))
+    return None, {"order": None, "source": "ambiguous", "column": column}
+
+
+_ORDER_TEXT = {"dayfirst": "day first", "monthfirst": "month first"}
+
+
+def _forward_step(start: Any, end: Any) -> float | None:
+    """The elapsed time between two records, or None when either is missing or the test clock went back."""
+    if start is None or end is None or not math.isfinite(start) or not math.isfinite(end) or end < start:
+        return None
+    return float(end - start)
+
+
+def _date_part(value: Any) -> str | None:
+    """The slash-separated date at the start of a value (``06/02/2019``), or None."""
+    match = _SLASH_DATE.match(str(value)) if value is not None else None
+    return match.group(0) if match else None
+
+
+def _slash_date_column(
+    raw: pl.DataFrame, profile_map: dict[str, Any], aliases: dict[str, tuple[str, ...]]
+) -> str | None:
+    """The column that will be read as the wall clock, if its values are slash-separated dates."""
+    for candidates in (
+        *(
+            tuple(profile_map.get(label, ())) + tuple(aliases.get(label, ())) + aliases_for(label)
+            for label in ("unix_time_s", "date_time")
+        ),
+        DATE_FALLBACK_COLUMNS,
+    ):
+        column = _find_column(raw.columns, candidates)
+        if column is not None and any(
+            _SLASH_DATE.match(str(value)) for value in raw[column].to_list() if value is not None
+        ):
+            return column
+    return None
+
+
+# Header words that say where a temperature sensor was: on the cell, or in the air around it. A header with a
+# temperature word and words of one role only is read as that role; anything else is left as it is.
+_TEMPERATURE_WORDS = {"temperature", "temp"}
+_TEMPERATURE_ROLES = {
+    "temperature_t1_deg_c": {"cell", "surface", "battery", "can", "skin", "body", "tab", "case"},
+    "ambient_temperature_deg_c": {
+        "chamber",
+        "ambient",
+        "oven",
+        "climate",
+        "environment",
+        "environmental",
+        "room",
+        "air",
+        "enclosure",
+    },
+}
+
+
+def _map_temperature_roles(
+    raw: pl.DataFrame,
+    output: dict[str, pl.Series],
+    state: NormalizationState,
+    *,
+    decimal_separator: str | None = None,
+) -> None:
+    """Read a temperature column that no alias or profile names from the words of its header:
+    ``Temperature Cell [degC]`` as the cell (T1) temperature, ``Temperature Chamber [degC]`` as the ambient one.
+    A role that a mapped column already fills is left alone; two headers claiming one role map neither
+    (``temperature-role-ambiguous``). Each column read this way is recorded (``temperature-role-from-header``)
+    with the word that decided it, for a person to confirm where the sensor was."""
+    found: dict[str, list[tuple[str, str]]] = {}
+    for column in raw.columns:
+        if column in state.used_columns:
+            continue
+        words = set(re.findall(r"[a-z]+", str(column).lower()))
+        if not words & _TEMPERATURE_WORDS:
+            continue
+        unit = _source_unit(column)
+        if unit is not None and _kelvin_base(column) is None and _celsius_offset(unit) is None:
+            continue  # a stated unit that is not a temperature unit this module converts
+        roles = [label for label, keys in _TEMPERATURE_ROLES.items() if words & keys]
+        if len(roles) == 1:
+            found.setdefault(roles[0], []).append((column, sorted(words & _TEMPERATURE_ROLES[roles[0]])[0]))
+    for label, columns in found.items():
+        if label in output:
+            continue
+        if len(columns) > 1:
+            names = [column for column, _ in columns]
+            message = f"Several headers name the same temperature role ({label}): {names}; none was mapped. Set it in the profile."
+            state.warnings.append(message)
+            state.issues.append(
+                ValidationIssue(
+                    "warning",
+                    "temperature-role-ambiguous",
+                    message,
+                    label,
+                    {"canonical": label, "columns": names},
+                )
+            )
+            continue
+        column, word = columns[0]
+        series, source_unit, transform = _convert_column(
+            raw[column], column, label, decimal_separator=decimal_separator
+        )
+        output[label] = series.alias(label)
+        state.used_columns.add(column)
+        state.provenance.append(
+            ColumnProvenance(
+                label,
+                column,
+                source_unit=source_unit,
+                transform=f"{transform}; role from the header word {word!r}",
+            )
+        )
+        state.issues.append(
+            ValidationIssue(
+                "info",
+                "temperature-role-from-header",
+                f"{column!r} was read as {label} from the word {word!r} in its header; confirm where the sensor was.",
+                label,
+                {"column": column, "canonical": label, "word": word},
+            )
+        )
+
+
+# A header that names a cycle counter: Cycle, Cyc#, Cycle Index, Cycle ID, Cycle Number, or Cycle with one letter
+# (Maccor's Cycle P and Cycle C).
+_CYCLE_HEADER = re.compile(r"^(?:cycle|cyc)(?:index|id|no|nr|num|number|count|counter|[a-z])?$")
+
+
+def _check_cycle_columns(
+    raw: pl.DataFrame, state: NormalizationState, *, decimal_separator: str | None = None
+) -> None:
+    """Report other columns that look like cycle counters beside the one read as ``cycle_index``. The choice is
+    not changed: which column counts cycles depends on how the test program was written. When the chosen column
+    holds one value throughout while another counts up, that is a warning (``cycle-column-constant``); other
+    differing counters are recorded (``cycle-column-alternatives``)."""
+    chosen = next((item.source for item in state.provenance if item.column == "cycle_index"), None)
+    if chosen is None or chosen not in raw.columns:
+        return
+    chosen_stats = _counter_stats(raw[chosen], decimal_separator=decimal_separator)
+    if chosen_stats is None:
+        return
+    alternatives = []
+    for column in raw.columns:
+        if column == chosen or column in state.used_columns or not _CYCLE_HEADER.match(_slug(column)):
+            continue
+        stats = _counter_stats(raw[column], decimal_separator=decimal_separator)
+        if stats is not None and stats["values"] != chosen_stats["values"]:
+            alternatives.append(stats)
+    if not alternatives:
+        return
+    summary = [{k: v for k, v in stats.items() if k != "values"} for stats in alternatives]
+    chosen_summary = {k: v for k, v in chosen_stats.items() if k != "values"}
+    counting = [stats for stats in alternatives if stats["distinct"] > 1]
+    if chosen_stats["distinct"] <= 1 and counting:
+        best = counting[0]
+        message = (
+            f"The cycle number was read from {chosen!r}, which holds one value ({chosen_stats['min']}) throughout, while "
+            f"{best['column']!r} counts {best['min']} to {best['max']}. Check which column counts cycles; if it is "
+            f"{best['column']!r}, set columns.cycle_index in the profile."
+        )
+        state.warnings.append(message)
+        state.issues.append(
+            ValidationIssue(
+                "warning",
+                "cycle-column-constant",
+                message,
+                "cycle_index",
+                {"chosen": chosen_summary, "alternatives": summary},
+            )
+        )
+        return
+    names = [stats["column"] for stats in alternatives]
+    state.issues.append(
+        ValidationIssue(
+            "info",
+            "cycle-column-alternatives",
+            f"Besides {chosen!r}, {names} also look like cycle counters and hold other values; {chosen!r} was used.",
+            "cycle_index",
+            {"chosen": chosen_summary, "alternatives": summary},
+        )
+    )
+
+
+def _counter_stats(series: pl.Series, *, decimal_separator: str | None = None) -> dict[str, Any] | None:
+    """Distinct count, range and order of a column of whole numbers; None if it holds anything else."""
+    numeric = _float_series(series, decimal_separator=decimal_separator)
+    present = [value for value in numeric.to_list() if value is not None and math.isfinite(value)]
+    if (
+        not present
+        or len(present) < series.len() - series.null_count()
+        or any(value != int(value) for value in present)
+    ):
+        return None
+    whole = [int(value) for value in present]
+    return {
+        "column": series.name,
+        "distinct": len(set(whole)),
+        "min": min(whole),
+        "max": max(whole),
+        "non_decreasing": all(b >= a for a, b in pairwise(whole)),
+        "values": tuple(whole),
+    }
 
 
 def _derive_test_time(output: dict[str, pl.Series], state: NormalizationState) -> None:
