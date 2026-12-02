@@ -503,15 +503,17 @@ def _normalize_eis_magnitude_phase_frame(
     zmod = [None if value is None else value * z_factor for value in _float_values(raw[zmod_col])]
     phase = _float_values(raw[phase_col])
     phase_slug = _slug(phase_col)
-    if phase_unit is not None:
+    labelled = "deg" if "deg" in phase_slug else "rad" if "rad" in phase_slug else None
+    if phase_unit is not None and labelled is not None and phase_unit != labelled:
+        raise ConversionError(
+            f"The phase column {phase_col!r} is labelled in {labelled}, but phase_unit={phase_unit!r} was declared."
+        )
+    if labelled is not None:
+        phase_in_degrees = labelled == "deg"
+        details["phase_unit_source"] = "header"
+    elif phase_unit is not None:
         phase_in_degrees = phase_unit == "deg"
         details["phase_unit_source"] = "declared"
-    elif "deg" in phase_slug:
-        phase_in_degrees = True
-        details["phase_unit_source"] = "header"
-    elif "rad" in phase_slug:
-        phase_in_degrees = False
-        details["phase_unit_source"] = "header"
     elif phase_slug in {"zphz", "phase", "zphase"}:
         phase_in_degrees = True
         details["phase_unit_source"] = "assumed"

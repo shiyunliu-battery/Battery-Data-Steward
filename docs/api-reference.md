@@ -175,7 +175,8 @@ ohm unless a unit is declared. `frequency_unit` is one of `Hz`, `kHz`, `MHz`,
 `mHz`. `impedance_unit` is one of `Ohm`, `mOhm`, `kOhm`, or an area-specific unit
 (`Ohm*cm2`, `mOhm*cm2`, `kOhm*cm2`; spellings such as `Ohm cm²` are accepted), which
 is divided by `electrode_area_cm2` to give ohm. A declaration that contradicts a
-labelled header (`Frequency (Hz)`, `Re(Z)/Ohm`) is refused.
+labelled header (`Frequency (Hz)`, `Re(Z)/Ohm`, `Phase(rad)`) is refused, and so is a `phase_unit`
+that contradicts a phase column labelled in degrees or radians.
 
 ### `convert_eis`
 

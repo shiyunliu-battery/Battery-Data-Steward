@@ -214,3 +214,23 @@ def test_the_command_line_accepts_declared_units(tmp_path):
     (source,) = [issue for issue in report["issues"] if issue["code"] == "eis-source"]
     assert source["details"]["frequency_factor_to_hz"] == 1000.0
     assert bds.read_eis(out)["Zre_exp_Ohm"].to_list() == pytest.approx([0.1])
+
+
+def test_a_phase_unit_the_header_contradicts_is_refused(tmp_path):
+    path = _write(tmp_path / "polar.csv", "Frequency,Zmod,Phase(rad)\n10,1,-0.785398163\n1,2,-0.5\n")
+
+    with pytest.raises(ConversionError, match=r"labelled in rad, but phase_unit='deg'"):
+        bds.read_eis(path, phase_unit="deg")
+    agreeing = bds.convert_eis(path, tmp_path / "out.csv", phase_unit="rad")
+    assert _source(agreeing)["phase_unit_source"] == "header"
+    frame = bds.read_eis(path)
+    assert frame["Zim_exp_Ohm"].to_list()[0] == pytest.approx(-0.70710678, rel=1e-6)
+
+
+def test_a_declared_phase_unit_applies_to_an_unlabelled_column(tmp_path):
+    path = _write(tmp_path / "polar.csv", "Frequency,Zmod,Phase\n10,1,-0.785398163\n")
+
+    source = _source(bds.convert_eis(path, tmp_path / "out.csv", phase_unit="rad"))
+    assert source["phase_unit_source"] == "declared" and source["phase_unit"] == "rad"
+    assumed = _source(bds.convert_eis(path, tmp_path / "out2.csv"))
+    assert assumed["phase_unit_source"] == "assumed" and assumed["phase_unit"] == "deg"
