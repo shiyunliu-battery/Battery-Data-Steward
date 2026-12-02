@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- The `eis-source` record of a file whose frequencies come from a `frequencies.csv`
+  lookup or whose impedance is written as complex values (`IMPEDANCE_VALUE`) names the
+  file's own columns (`FREQUENCY_ID`, `IMPEDANCE_VALUE`) and says how BDS made
+  `Frequency_Hz`, `Zre_exp_Ohm` and `Zim_exp_Ohm` from them (`generated`). Before, it
+  named BDS's own columns as the source and took the units from their names, so the
+  units were reported as read from a header (`header`) when no header states them;
+  they are now `assumed` unless declared. For the same reason, a declared
+  `frequency_unit` or `impedance_unit` for such a file was refused as contradicting a
+  header; it is now applied.
+- Complex values written as `a+-bj` are read.
+- `eis-source` records `outputs`: for each of `Frequency_Hz`, `Zre_exp_Ohm`,
+  `Zim_exp_Ohm`, `-Zim_exp_Ohm` and `Phase_exp_deg`, the columns it came from, how,
+  and whether it was read, converted, looked up, parsed or computed. For a magnitude
+  and phase table the real and imaginary parts are computed and the phase is read
+  (or converted from radians); for a cartesian table the phase is computed.
+- A file that gives the impedance both as complex values (`IMPEDANCE_VALUE`) and as
+  `Zre_exp_Ohm` / `Zim_exp_Ohm` columns keeps its own columns when the two agree and
+  is refused when they disagree. Before, the parts of the complex values replaced the
+  file's columns without notice.
+
 ## 0.7.5 - 2026-12-02
 
 - Slash-separated dates without a declared `date_order` are read in the order the file

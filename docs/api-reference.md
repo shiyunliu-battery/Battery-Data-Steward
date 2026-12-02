@@ -201,6 +201,18 @@ structured record:
   magnitude and phase, the sign in which the imaginary part was stored (`Im(Z)` or
   `-Im(Z)`), each unit and where it came from (`header`, `declared` or `assumed`),
   and the factors applied to give Hz and ohm (with the electrode area when used).
+  `columns` names the file's own columns. Where BDS made a column from another one
+  (a frequency looked up through `FREQUENCY_ID`, the real and imaginary parts of the
+  complex values in `IMPEDANCE_VALUE`), `generated` says which column, from which
+  source column and how, and a unit comes from the source column's header, a
+  declaration or an assumption, never from the name BDS gave its own column.
+  `outputs` says, for each of the five columns BDS writes, which columns of the file
+  (or of BDS's table) it came from, how, and its kind: `read`, `converted` (a unit
+  factor, or a stored `-Im(Z)` negated), `looked_up`, `parsed` (a part of a complex
+  value) or `computed` (`-Zim_exp_Ohm`, the phase from real and imaginary parts, or
+  the parts from magnitude and phase). A file that gives the impedance both as
+  complex values and as real and imaginary columns is read from its own columns when
+  the two agree and refused when they do not.
 - `eis-frequency-lookup`: a `frequencies.csv` beside a table that gives only
   `FREQUENCY_ID` values: its name, path, size and SHA-256. The spectra depend on that
   file, so a caller that records its inputs should record it too. A lookup that is

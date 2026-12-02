@@ -234,3 +234,166 @@ def test_a_declared_phase_unit_applies_to_an_unlabelled_column(tmp_path):
     assert source["phase_unit_source"] == "declared" and source["phase_unit"] == "rad"
     assumed = _source(bds.convert_eis(path, tmp_path / "out2.csv"))
     assert assumed["phase_unit_source"] == "assumed" and assumed["phase_unit"] == "deg"
+
+
+def test_a_lookup_and_complex_values_are_recorded_as_the_files_own_columns(tmp_path):
+    """BDS makes Frequency_Hz from FREQUENCY_ID and frequencies.csv, and Zre/Zim from IMPEDANCE_VALUE: the record
+    names those columns, and no unit is taken from the names BDS gave its own columns."""
+    impedance = _lookup_files(tmp_path)
+
+    report = bds.convert_eis(impedance, tmp_path / "out.csv")
+    (source,) = _issues(report, "eis-source")
+
+    assert source.details["columns"] == {
+        "frequency": "FREQUENCY_ID",
+        "real": "IMPEDANCE_VALUE",
+        "imaginary": "IMPEDANCE_VALUE",
+    }
+    assert source.details["frequency_unit_source"] == "assumed"
+    assert source.details["impedance_unit_source"] == "assumed"
+    assert source.details["imaginary_stored_as"] == "Im(Z)"
+    assert source.details["generated"] == {
+        "frequency": {
+            "column": "Frequency_Hz",
+            "from": "FREQUENCY_ID",
+            "how": "looked up in frequencies.csv, column FREQUENCY_VALUE",
+        },
+        "real": {
+            "column": "Zre_exp_Ohm",
+            "from": "IMPEDANCE_VALUE",
+            "how": "the real part of each complex value",
+        },
+        "imaginary": {
+            "column": "Zim_exp_Ohm",
+            "from": "IMPEDANCE_VALUE",
+            "how": "the imaginary part of each complex value",
+        },
+    }
+    assert "frequency from 'FREQUENCY_ID' (looked up in frequencies.csv" in source.message
+    assert "real and imaginary parts from the complex values in 'IMPEDANCE_VALUE'" in source.message
+    assert "'Frequency_Hz'" not in source.message and "'Zre_exp_Ohm'" not in source.message
+
+
+def test_units_can_be_declared_for_a_lookup_and_complex_values(tmp_path):
+    impedance = _lookup_files(tmp_path)
+
+    report = bds.convert_eis(
+        tmp_path / "impedance.csv", tmp_path / "out.csv", frequency_unit="kHz", impedance_unit="mOhm"
+    )
+    (source,) = _issues(report, "eis-source")
+    frame = bds.read_eis(impedance, frequency_unit="kHz", impedance_unit="mOhm")
+
+    assert (source.details["frequency_unit_source"], source.details["impedance_unit_source"]) == (
+        "declared",
+        "declared",
+    )
+    assert frame["Frequency_Hz"].to_list() == [100.0, 50.0]
+    assert frame["Zre_exp_Ohm"].to_list() == pytest.approx([0.00012, 0.00011])
+
+
+def test_complex_values_written_with_plus_minus_are_read(tmp_path):
+    impedance = _write(
+        tmp_path / "impedance.csv", "FREQUENCY_ID,IMPEDANCE_VALUE\n0,(0.11+-0.005j)\n1,0.12-0.006j\n"
+    )
+    _write(tmp_path / "frequencies.csv", "FREQUENCY_ID,FREQUENCY_VALUE\n0,0.05\n1,0.1\n")
+
+    frame = bds.read_eis(impedance)
+
+    assert frame["Zim_exp_Ohm"].to_list() == [-0.006, -0.005]
+
+
+def test_a_table_with_named_columns_records_no_generated_columns(tmp_path):
+    impedance = _write(
+        tmp_path / "eis.csv", "Frequency/Hz,Re(Z)/Ohm,Im(Z)/Ohm\n0.1,0.11,-0.005\n1,0.10,-0.004\n"
+    )
+
+    (source,) = _issues(bds.convert_eis(impedance, tmp_path / "out.csv"), "eis-source")
+
+    assert source.details["columns"] == {
+        "frequency": "Frequency/Hz",
+        "real": "Re(Z)/Ohm",
+        "imaginary": "Im(Z)/Ohm",
+    }
+    assert "generated" not in source.details
+    assert (source.details["frequency_unit_source"], source.details["impedance_unit_source"]) == (
+        "header",
+        "header",
+    )
+
+
+def test_a_file_that_gives_the_impedance_twice_is_refused_when_the_two_disagree(tmp_path):
+    impedance = _write(
+        tmp_path / "impedance.csv",
+        "Frequency_Hz,IMPEDANCE_VALUE,Zre_exp_Ohm,Zim_exp_Ohm\n0.05,(0.11-0.005j),0.11,-0.005\n0.1,(0.12-0.006j),0.13,-0.006\n",
+    )
+    with pytest.raises(ConversionError, match=r"real parts disagree at parsed table row 2"):
+        bds.read_eis(impedance)
+
+
+def test_a_file_that_gives_the_impedance_twice_keeps_its_own_columns_when_they_agree(tmp_path):
+    impedance = _write(
+        tmp_path / "impedance.csv",
+        "Frequency_Hz,IMPEDANCE_VALUE,Zre_exp_Ohm,Zim_exp_Ohm\n0.05,(0.11-0.005j),0.11,-0.005\n0.1,(0.12-0.006j),0.12,-0.006\n",
+    )
+    (source,) = _issues(bds.convert_eis(impedance, tmp_path / "out.csv"), "eis-source")
+    assert source.details["columns"] == {
+        "frequency": "Frequency_Hz",
+        "real": "Zre_exp_Ohm",
+        "imaginary": "Zim_exp_Ohm",
+    }
+    assert "generated" not in source.details
+    assert source.details["outputs"]["Zre_exp_Ohm"] == {
+        "from": ["Zre_exp_Ohm"],
+        "kind": "read",
+        "how": "as recorded",
+    }
+
+
+def test_the_record_says_how_each_column_was_made_from_a_lookup_and_complex_values(tmp_path):
+    impedance = _lookup_files(tmp_path)
+    (source,) = _issues(bds.convert_eis(impedance, tmp_path / "out.csv"), "eis-source")
+    outputs = source.details["outputs"]
+    assert outputs["Frequency_Hz"] == {
+        "from": ["FREQUENCY_ID"],
+        "kind": "looked_up",
+        "how": "looked up in frequencies.csv, column FREQUENCY_VALUE",
+    }
+    assert outputs["Zre_exp_Ohm"] == {
+        "from": ["IMPEDANCE_VALUE"],
+        "kind": "parsed",
+        "how": "the real part of each complex value",
+    }
+    assert outputs["-Zim_exp_Ohm"]["kind"] == outputs["Phase_exp_deg"]["kind"] == "computed"
+    assert outputs["Phase_exp_deg"]["how"] == "atan2(Zim_exp_Ohm, Zre_exp_Ohm), in degrees"
+    assert set(outputs) == set(bds.eis.EIS_GENERATED_COLUMNS)
+
+
+def test_the_record_says_a_stored_minus_im_was_negated_and_a_unit_converted(tmp_path):
+    impedance = _write(tmp_path / "eis.csv", "Frequency,Zre,-Im(Z)\n1000,100,5\n1,400,50\n")
+    (source,) = _issues(
+        bds.convert_eis(impedance, tmp_path / "out.csv", frequency_unit="kHz", impedance_unit="mOhm"),
+        "eis-source",
+    )
+    outputs = source.details["outputs"]
+    assert outputs["Frequency_Hz"] == {
+        "from": ["Frequency"],
+        "kind": "converted",
+        "how": "multiplied by 1000 to give Hz",
+    }
+    assert outputs["Zim_exp_Ohm"]["kind"] == "converted"
+    assert (
+        outputs["Zim_exp_Ohm"]["how"] == "negated (the file stores -Im(Z)); multiplied by 0.001 to give ohm"
+    )
+
+
+@pytest.mark.parametrize(("header", "kind"), [("Phase(rad)", "converted"), ("Phase(deg)", "read")])
+def test_the_record_of_a_polar_table_computes_the_parts_and_keeps_the_phase(tmp_path, header, kind):
+    impedance = _write(tmp_path / "eis.csv", f"Frequency/Hz,|Z|/Ohm,{header}\n1000,0.1,-0.05\n1,0.4,-0.5\n")
+    (source,) = _issues(bds.convert_eis(impedance, tmp_path / "out.csv"), "eis-source")
+    outputs = source.details["outputs"]
+    assert outputs["Zre_exp_Ohm"] == {
+        "from": ["|Z|/Ohm", header],
+        "kind": "computed",
+        "how": "|Z| cos(phase)",
+    }
+    assert outputs["Phase_exp_deg"]["from"] == [header] and outputs["Phase_exp_deg"]["kind"] == kind
