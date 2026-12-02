@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A declared `phase_unit` that contradicts a phase column labelled in degrees or
+  radians (`Phase(rad)`, `Phase_deg`) is refused, as a contradicting frequency or
+  impedance unit already was; before, the declaration silently replaced the
+  labelled unit. A labelled header is recorded as the unit's source
+  (`phase_unit_source: header`) even when a matching unit is also declared.
+
 ## 0.7.3 - 2026-12-02
 
 - Read temperature columns recorded in kelvin. A header that names a known temperature
