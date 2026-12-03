@@ -114,3 +114,11 @@ def test_stored_zero_counter_does_not_imply_one_ah_uncertainty(tmp_path):
     _write_step(raw, record_mah=[0.0] * 8)
     with pytest.raises(UnsupportedFormatError, match="capacity mismatch"):
         bds.read_with_report(raw, cycler="neware")
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_auto_detection_preserves_a_native_capacity_refusal(tmp_path, strict):
+    raw = tmp_path / "compressed.xlsx"
+    _write_step(raw, elapsed=1.0, record_mah=[2 * n / 4 / 3.6 for n in range(8)])
+    with pytest.raises(UnsupportedFormatError, match="NEWARE capacity mismatch"):
+        bds.read_with_report(raw, strict=strict, keep_raw=True, current_sign_check="adjacent")

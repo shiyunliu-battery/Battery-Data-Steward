@@ -7,7 +7,7 @@ import re
 from itertools import pairwise
 from typing import Any
 
-from ..exceptions import UnsupportedFormatError
+from ..exceptions import InconsistentSourceError
 from .normalization import _classify_status
 
 _CURRENT = re.compile(r"(?:current|curr?|电流)[(\[](m?a)[)\]]", re.I)
@@ -93,7 +93,7 @@ def _comparison(
     source: str, column: str, expected: float, integrated: float, tolerance: float, step: int
 ) -> dict[str, Any]:
     if abs(expected - integrated) > tolerance:
-        raise UnsupportedFormatError(
+        raise InconsistentSourceError(
             f"NEWARE capacity mismatch in step occurrence {step}: integrated {integrated:.10g} Ah, "
             f"{source} {column} reports {expected:.10g} Ah, tolerance {tolerance:.4g} Ah."
         )

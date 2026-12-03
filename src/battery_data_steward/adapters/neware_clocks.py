@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
-from ..exceptions import UnsupportedFormatError
+from ..exceptions import InconsistentSourceError, UnsupportedFormatError
 
 
 @dataclass
@@ -82,6 +82,8 @@ def reconcile_record_clocks(
         step_global = None
 
     names = [clock for clock in (*direct, step) if clock is not None]
+    if not names:
+        raise UnsupportedFormatError("The selected record sheet has no supported NEWARE clock columns.")
     warnings = [f"NEWARE {clock.name} clock: {clock.problem}." for clock in names if clock.problem]
     details = {}
     for clock in names:
@@ -105,7 +107,7 @@ def reconcile_record_clocks(
         else:
             matches = []
         if len(matches) != 1:
-            raise UnsupportedFormatError(
+            raise InconsistentSourceError(
                 f"NEWARE record clocks {usable[0].name} and {usable[1].name} disagree; "
                 "step time does not resolve the discrepancy."
             )
@@ -113,19 +115,19 @@ def reconcile_record_clocks(
     elif usable:
         selected = usable[0]
         if local and not _agrees(selected, local, runs):
-            raise UnsupportedFormatError(
+            raise InconsistentSourceError(
                 f"NEWARE clocks {selected.name} and {local.name} disagree within a step."
             )
     elif step_global:
         if runs.nunique() > 1 and not any(
             clock.seconds.map(isfinite).all() and _agrees(step_global, clock) for clock in direct
         ):
-            raise UnsupportedFormatError(
+            raise InconsistentSourceError(
                 "NEWARE step clock gives active duration but no global clock confirms the inter-step intervals."
             )
         selected = step_global
     else:
-        raise UnsupportedFormatError("No usable NEWARE record clock. " + " ".join(warnings))
+        raise InconsistentSourceError("No usable NEWARE record clock. " + " ".join(warnings))
     for other in direct:
         if other is not selected and other.seconds.map(isfinite).all() and not _agrees(selected, other):
             warnings.append(
@@ -151,7 +153,7 @@ def separate_boundary_ties(seconds: list[float]) -> list[float]:
             for i in range(start + 1, stop):
                 result[i] = seconds[start] + (i - start) * shift
                 if result[i] <= result[i - 1] or (stop < len(seconds) and result[i] >= seconds[stop]):
-                    raise UnsupportedFormatError(
+                    raise InconsistentSourceError(
                         "NEWARE step boundary times cannot be represented distinctly."
                     )
         start = stop

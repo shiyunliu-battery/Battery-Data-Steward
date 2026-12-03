@@ -21,6 +21,10 @@ class UnsupportedFormatError(BatteryDataStewardError):
     """Raised when an input or output format is not supported."""
 
 
+class InconsistentSourceError(UnsupportedFormatError):
+    """A recognized source has irreconcilable measurements. Another adapter cannot resolve them."""
+
+
 class UnsupportedFeatureError(BatteryDataStewardError):
     """Raised when a known but unavailable feature is requested."""
 

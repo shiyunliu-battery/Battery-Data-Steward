@@ -149,3 +149,10 @@ def test_step_duration_sum_needs_global_support_between_runs(tmp_path):
     book.save(path)
     with pytest.raises(UnsupportedFormatError, match="inter-step"):
         bds.read_with_report(path, cycler="neware")
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_auto_detection_preserves_a_native_clock_refusal(tmp_path, strict):
+    path = _workbook(tmp_path / "ambiguous.xlsx", elapsed=[0, 1, 2], step=[0, 5, 10], wall=[0, 20, 40])
+    with pytest.raises(UnsupportedFormatError, match=r"record clocks.*disagree"):
+        bds.read_with_report(path, strict=strict, keep_raw=True, current_sign_check="adjacent")

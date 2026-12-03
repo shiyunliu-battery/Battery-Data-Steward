@@ -89,3 +89,7 @@ comparison. Each comparison reports integrated and instrument Ah and its
 tolerance. A discrepancy beyond this tolerance stops the read. Missing
 counters, mixed current signs, insufficient coverage or an unverified step
 assignment are reported as partial or unassessable where applicable.
+
+A native clock or capacity contradiction also stops automatic format detection,
+including reads with `strict=False`. Retrying a different cycler parser would
+discard the evidence that identified the inconsistency.

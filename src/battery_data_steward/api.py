@@ -21,6 +21,7 @@ from .exceptions import (
     BatteryDataStewardError,
     ConversionError,
     FileIOError,
+    InconsistentSourceError,
     UnsupportedFormatError,
     ValidationFailed,
 )
@@ -920,6 +921,8 @@ def _auto_process_timeseries(
                 return adapter, result
             fallback = fallback or (adapter, result)
             failures.append(f"{adapter.id}: " + "; ".join(issue.message for issue in report.issues))
+        except InconsistentSourceError:
+            raise
         except BatteryDataStewardError as exc:
             failures.append(f"{adapter.id}: {exc}")
 
