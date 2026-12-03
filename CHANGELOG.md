@@ -19,8 +19,8 @@
     `date` or `refused`), and a refused join is a read warning.
 - NEWARE record workbooks whose elapsed time (`Total Time`) repeats a value where one step
   ends and the next begins keep it as the test time, each repeat moved 1 µs on. Before, any
-  repeat made BDS derive the test time from the `Date` column, which BTS exports write in
-  whole seconds: a pulse sampled every 0.1 s had up to ten samples on one second, 1 µs
+  repeat made BDS derive the test time from the `Date` column (when that column never goes
+  back), which BTS exports write in whole seconds: a pulse sampled every 0.1 s had up to ten samples on one second, 1 µs
   apart, and BFL refused every such pulse as too sparsely sampled. The `Date` column is
   still used when the elapsed time goes back. The metadata names the source
   (`test_time_source`).
