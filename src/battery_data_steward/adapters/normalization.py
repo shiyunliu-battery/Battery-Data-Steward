@@ -22,6 +22,8 @@ from ..schema import (
     REQUIRED_COLUMNS,
     aliases_for,
     canonical_label_for,
+    symbol_label,
+    symbol_unit,
 )
 
 VALID_CURRENT_SIGN = {"preserve", "discharge-positive", "charge-positive"}
@@ -74,6 +76,8 @@ def normalize_raw_frame(
         if source is None and spec.unit == "degC":
             source = _find_kelvin_column(raw.columns, candidates, state.used_columns)
         if source is None:
+            source = _find_symbol_column(raw.columns, label, state.used_columns)
+        if source is None:
             continue
         series, source_unit, transform = _convert_column(
             raw[source],
@@ -82,6 +86,8 @@ def normalize_raw_frame(
             date_order=date_order,
             decimal_separator=decimal_separator,
         )
+        if source_unit is None and symbol_label(source) == label:
+            source_unit = symbol_unit(source)  # t_s, I_exp_A: the unit after the last underscore
         output[label] = series.alias(label)
         state.used_columns.add(source)
         state.provenance.append(ColumnProvenance(label, source, source_unit=source_unit, transform=transform))
@@ -318,6 +324,13 @@ def _normalize_header_unit_separator(header: str) -> str:
     if not re.search(r"[A-Za-z]", base):
         return header
     return f"{base.strip()}({unit.strip()})"
+
+
+def _find_symbol_column(columns: list[str], label: str, used: set[str]) -> str | None:
+    """The one symbol header (schema.symbol_label) that holds ``label``; None when there is none or more than one,
+    which is then left to a profile."""
+    found = [c for c in columns if c not in used and symbol_label(c) == label]
+    return found[0] if len(found) == 1 else None
 
 
 def _find_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:

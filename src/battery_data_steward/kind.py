@@ -10,7 +10,7 @@ from typing import Any
 from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
 from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
-from .schema import CANONICAL_COLUMNS, canonical_label_for
+from .schema import CANONICAL_COLUMNS, canonical_label_for, symbol_label
 
 
 @dataclass
@@ -171,7 +171,7 @@ def _looks_like_timeseries(columns: list[str]) -> bool:
 def _canonical_labels(columns: list[str]) -> set[str]:
     labels: set[str] = set()
     for column in columns:
-        label = canonical_label_for(column) or _canonical_label_from_slug(column)
+        label = canonical_label_for(column) or _canonical_label_from_slug(column) or symbol_label(column)
         if label is not None:
             labels.add(label)
     return labels

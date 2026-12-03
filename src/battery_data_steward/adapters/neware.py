@@ -672,6 +672,12 @@ def _read_neware_record_workbook(
         pd=pd,
     )
     metadata.update(context_metadata)
+    if context_metadata.get("step_context_alignment") == "refused":
+        warnings.append(
+            "NEWARE step sheet not joined: matched by date, its step types disagree with the record sheet's "
+            "(the sheets' clocks differ), and its steps do not match the record sheet's runs in order; "
+            "the rows carry no cycle or step numbers from it."
+        )
     metadata.update({"raw_rows": len(combined), "raw_columns": [str(col) for col in combined.columns]})
     return AdapterResult(_pandas_to_polars_frame(combined, pd), warnings=warnings, metadata=metadata)
 
@@ -1185,8 +1191,13 @@ def _is_empty_row(row: Any) -> bool:
     return not row or all(value is None or str(value).strip() == "" for value in row)
 
 
+# a unit in parentheses written twice at the end of a header, as some NEWARE BTS exports do: Voltage(V)(V)
+_REPEATED_UNIT = re.compile(r"(\([^()]+\))\s*\1$")
+
+
 def _clean_header_cell(value: Any, index: int) -> str:
     text = "" if value is None else str(value).strip()
+    text = _REPEATED_UNIT.sub(r"\1", text)
     return text or f"Column_{index + 1}"
 
 
@@ -1267,8 +1278,9 @@ def _append_record_context_from_summaries(
     output = frame
     if step_frame is not None:
         metadata["step_rows"] = len(step_frame)
-        output, joined = _append_step_context(output, step_frame, pd)
+        output, joined, how = _append_step_context(output, step_frame, pd)
         metadata["step_context_joined"] = joined
+        metadata["step_context_alignment"] = how
     if cycle_frame is not None:
         metadata["cycle_rows"] = len(cycle_frame)
         output, joined = _append_cycle_context(output, cycle_frame, pd)
@@ -1276,12 +1288,15 @@ def _append_record_context_from_summaries(
     return output, metadata
 
 
-def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, bool]:
+def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, bool, str | None]:
+    """The step sheet's cycle, step index, step number and step type on each record row, and how the rows were
+    matched: "order" (_step_context_by_order), "date" (_step_context_by_date), or "refused" when neither gives a
+    join whose step types agree with the record sheet's (the rows then carry no step context)."""
     date_col = _first_existing(frame.columns, ("Date", "Absolute Time", "Realtime", "DateTime", "Datetime"))
     start_col = _first_existing(step_frame.columns, ("Oneset Date", "Onset Date", "Start Date", "Start Time"))
     end_col = _first_existing(step_frame.columns, ("End Date", "End Time"))
-    if date_col is None or start_col is None or end_col is None:
-        return frame, False
+    if start_col is None or end_col is None:
+        return frame, False, None
 
     cycle_col = _first_existing(step_frame.columns, ("Cycle Index", "Cycle", "Cycle ID"))
     step_col = _first_existing(step_frame.columns, ("Step Index", "Step", "Step ID"))
@@ -1306,28 +1321,18 @@ def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, boo
         keep.append("NEWARE Step Type")
     steps = steps[keep].dropna(subset=["__bds_start"]).sort_values("__bds_start")
     if steps.empty:
-        return frame, False
+        return frame, False, None
 
     records = frame.copy()
     records["__bds_pos"] = range(len(records))
-    records["__bds_date"] = pd.to_datetime(records[date_col], errors="coerce")
-    valid_records = records[["__bds_pos", "__bds_date"]].dropna(subset=["__bds_date"])
-    if valid_records.empty:
-        return frame, False
-    valid_records = valid_records.sort_values("__bds_date")
-    merged = pd.merge_asof(
-        valid_records,
-        steps,
-        left_on="__bds_date",
-        right_on="__bds_start",
-        direction="backward",
-    )
-    in_interval = merged["__bds_end"].isna() | (merged["__bds_date"] <= merged["__bds_end"])
-    context_cols = [column for column in merged.columns if column not in {"__bds_pos", "__bds_date"}]
-    merged.loc[~in_interval, context_cols] = None
-
-    context = merged.set_index("__bds_pos")
-    output = records.drop(columns=["__bds_date"])
+    how = "order"
+    context = _step_context_by_order(records, steps, pd)
+    if context is None:
+        how = "date"
+        context = _step_context_by_date(records, date_col, steps, pd)
+        if context is None:
+            return frame, False, "refused" if date_col is not None else None
+    output = records
     if "Cycle Index" not in output.columns and "__bds_cycle" in context.columns:
         output = output.merge(
             context["__bds_cycle"].rename("Cycle Index"),
@@ -1358,7 +1363,76 @@ def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, boo
             right_index=True,
             how="left",
         )
-    return output.drop(columns=["__bds_pos"]), True
+    return output.drop(columns=["__bds_pos"]), True, how
+
+
+def _type_key(value: Any) -> str:
+    """A step type compared without case, spaces or separators (CC DChg, CC_DChg)."""
+    return re.sub(r"[^a-z0-9]+", "", str(value).lower())
+
+
+def _step_context_by_order(records: Any, steps: Any, pd: Any) -> Any | None:
+    """Each record row's step, matched by order: a run of records starts at the first row, wherever the record's step
+    type changes, and wherever its time in step goes back. When the runs and the step rows (in step-number order)
+    are as many and have the same types, the k-th run is the k-th step. This uses no clock, so a step sheet whose
+    dates are offset from the record sheet's (another time zone, daylight saving) still joins. None when the record
+    sheet has no step type or time in step, or when the runs do not match the step rows."""
+    type_col = _first_existing(records.columns, ("Step Type", "Status"))
+    time_col = _first_existing(records.columns, ("Time", "Step Time", "Step Time(h:min:s.ms)"))
+    if type_col is None or time_col is None or "NEWARE Step Type" not in steps.columns:
+        return None
+    seconds = pd.to_timedelta(records[time_col].astype(str), errors="coerce").dt.total_seconds()
+    numeric = pd.to_numeric(records[time_col], errors="coerce")
+    seconds = seconds.where(seconds.notna(), numeric)
+    if seconds.isna().any():
+        return None
+    types = records[type_col].map(_type_key)
+    starts = (types != types.shift()) | (seconds < seconds.shift())
+    starts.iloc[0] = True
+    run = starts.cumsum() - 1
+    ordered = steps.sort_values(
+        "__bds_step_number" if "__bds_step_number" in steps.columns else "__bds_start", kind="mergesort"
+    ).reset_index(drop=True)
+    run_types = types[starts.to_numpy()].tolist()
+    if len(run_types) != len(ordered) or run_types != ordered["NEWARE Step Type"].map(_type_key).tolist():
+        return None
+    context = ordered.iloc[run.to_numpy()].reset_index(drop=True)
+    context.index = records["__bds_pos"].to_numpy()
+    context.index.name = "__bds_pos"
+    return context
+
+
+def _step_context_by_date(records: Any, date_col: str | None, steps: Any, pd: Any) -> Any | None:
+    """Each record row's step by wall clock: the step whose onset is the last before the record's date, within the
+    step's end. Refused (None) when the record sheet's own step type disagrees with the step it is joined to: the
+    sheets' clocks then differ, and a join would give each row another step's numbers."""
+    if date_col is None:
+        return None
+    dated = records.assign(__bds_date=pd.to_datetime(records[date_col], errors="coerce"))
+    valid_records = dated[["__bds_pos", "__bds_date"]].dropna(subset=["__bds_date"])
+    if valid_records.empty:
+        return None
+    valid_records = valid_records.sort_values("__bds_date")
+    merged = pd.merge_asof(
+        valid_records,
+        steps,
+        left_on="__bds_date",
+        right_on="__bds_start",
+        direction="backward",
+    )
+    in_interval = merged["__bds_end"].isna() | (merged["__bds_date"] <= merged["__bds_end"])
+    context_cols = [column for column in merged.columns if column not in {"__bds_pos", "__bds_date"}]
+    merged.loc[~in_interval, context_cols] = None
+    context = merged.set_index("__bds_pos")
+    if context["__bds_start"].isna().all():
+        return None  # no record lies within a step: the sheets' clocks do not overlap
+    type_col = _first_existing(records.columns, ("Step Type", "Status"))
+    if type_col is not None and "NEWARE Step Type" in context.columns:
+        joined = context["NEWARE Step Type"].dropna()
+        own = records.set_index("__bds_pos")[type_col].reindex(joined.index)
+        if (own.map(_type_key) != joined.map(_type_key)).any():
+            return None
+    return context
 
 
 def _append_cycle_context(frame: Any, cycle_frame: Any, pd: Any) -> tuple[Any, bool]:

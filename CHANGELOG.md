@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- NEWARE record workbooks: each record row's cycle, step index, step number and step type
+  from the `step` sheet are now matched by order. A run of records starts wherever the
+  record sheet's step type changes or its time in step goes back. When the runs and the
+  step rows are as many and have the same types, the k-th run is the k-th step. Before,
+  rows were matched by wall clock only. A step sheet whose dates were an hour ahead of the
+  record sheet's (another time zone, or daylight saving) gave each row the numbers of
+  another step: rests were read as pulses and pulses as rests, with no warning.
+  - When the order does not match, the wall-clock join is still tried. It is refused when
+    the record sheet's own step type disagrees with the step it would be joined to, or
+    when no record lies within any step.
+  - The metadata says how the rows were matched (`step_context_alignment`: `order`,
+    `date` or `refused`), and a refused join is a read warning.
+- NEWARE workbook headers that state their unit twice, as BTS exports write them
+  (`Voltage(V)(V)`, `Current(A)(A)`), are read with the unit once. Such files were refused
+  before: no voltage or current column was found.
+- Headers made of a quantity symbol, an optional qualifier and a base unit, joined by
+  underscores, as scripts and models export them, are read:
+  - `t_s` as test time, `I_A` and `I_exp_A` as current, `V_V`, `U_V` and `V_meas_V` as
+    voltage, `T_degC` as temperature T1, with the stated unit recorded as the source unit;
+  - a qualifier that does not say measured (`V_sim_V`, `I_model_A`) is never read;
+  - two measured headers for one column are left to a profile;
+  - existing aliases still come first.
+
 ## 0.7.6 - 2026-12-02
 
 - The `eis-source` record of a file whose frequencies come from a `frequencies.csv`

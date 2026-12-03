@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
@@ -507,3 +508,40 @@ def aliases_for(label: str, extra: Iterable[str] = ()) -> tuple[str, ...]:
 def canonical_label_for(label: str) -> str | None:
     """Return the BDS canonical field name for a canonical field or legacy alias."""
     return ALIAS_TO_LABEL.get(str(label).strip().lower())
+
+
+# A header made of a quantity symbol, an optional qualifier and a base unit, joined by underscores, as exported by
+# scripts and models: t_s, I_A, V_V, U_V, T_degC, and with a qualifier I_exp_A, V_meas_V. The unit decides between
+# t (time) and T (temperature). Only base units, so no value needs scaling.
+_SYMBOL_HEADER = re.compile(
+    r"^(?P<symbol>t|time|i|u|v|T|temp)(?:_(?P<qualifier>[A-Za-z]+))?_(?P<unit>s|A|V|degC)$", re.IGNORECASE
+)
+_SYMBOL_LABELS = {
+    ("t", "s"): "test_time_s",
+    ("time", "s"): "test_time_s",
+    ("i", "a"): "current_a",
+    ("u", "v"): "voltage_v",
+    ("v", "v"): "voltage_v",
+    ("t", "degc"): "temperature_t1_deg_c",
+    ("temp", "degc"): "temperature_t1_deg_c",
+}
+# qualifiers that say a column holds measured values; any other (sim, model, fit, pred, est, ref, ...) is not read
+_MEASURED_QUALIFIERS = {"exp", "meas", "measured", "raw", "cell", "test"}
+
+
+def symbol_label(header: str) -> str | None:
+    """The canonical column a symbol header holds (``t_s``, ``I_exp_A``, ``T_degC``), or None: also None for a
+    qualifier that does not say measured (``V_sim_V``, ``I_model_A``), whose values a model computed."""
+    match = _SYMBOL_HEADER.match(str(header).strip())
+    if match is None:
+        return None
+    qualifier = match.group("qualifier")
+    if qualifier is not None and qualifier.lower() not in _MEASURED_QUALIFIERS:
+        return None
+    return _SYMBOL_LABELS.get((match.group("symbol").lower(), match.group("unit").lower()))
+
+
+def symbol_unit(header: str) -> str | None:
+    """The unit a symbol header states (``s`` for ``t_s``, ``degC`` for ``T_exp_degC``), or None."""
+    match = _SYMBOL_HEADER.match(str(header).strip())
+    return match.group("unit") if match is not None and symbol_label(header) is not None else None
