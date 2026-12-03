@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
+from contextlib import suppress
 from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 from .normalization import _classify_status
@@ -31,14 +34,38 @@ def capacity_quanta(worksheet: Any, headers: list[str], frame: Any) -> dict[str,
     General, scientific and custom formats carry no fixed-quantum allowance. This
     second iterator reads only the header and first nonempty data row.
     """
-    result: dict[str, float] = {}
     rows = (row for row in worksheet.iter_rows() if any(cell.value is not None for cell in row))
     next(rows, None)
     cells = next(rows, ())
-    for name, cell in zip(headers, cells, strict=False):
+    return _fixed_decimal_quanta(zip(headers, (cell.number_format for cell in cells), strict=False), frame)
+
+
+def xls_capacity_quanta(path: Path, sheet: str, frame: Any) -> dict[str, float]:
+    """Use the BIFF cell formats for the same precision check as XLSX."""
+    import xlrd
+
+    with suppress(xlrd.XLRDError), xlrd.open_workbook(path, on_demand=True, formatting_info=True) as workbook:
+        worksheet = workbook.sheet_by_name(sheet)
+        first = next(
+            (i for i in range(1, worksheet.nrows) if any(v != "" for v in worksheet.row_values(i))), None
+        )
+        if first is None:
+            return {}
+        formats = []
+        for column in range(worksheet.ncols):
+            xf = workbook.xf_list[worksheet.cell_xf_index(first, column)]
+            cell_format = workbook.format_map.get(xf.format_key)
+            formats.append(cell_format.format_str if cell_format else "")
+        return _fixed_decimal_quanta(zip(frame.columns, formats, strict=False), frame)
+    return {}
+
+
+def _fixed_decimal_quanta(formats: Iterable[tuple[str, str]], frame: Any) -> dict[str, float]:
+    result: dict[str, float] = {}
+    for name, format_string in formats:
         if not (_scale(name, _CURRENT) or _scale(name, _CAPACITY)):
             continue
-        fmt = re.fullmatch(r"0(?:\.(0+))?", str(cell.number_format))
+        fmt = re.fullmatch(r"0(?:\.(0+))?", str(format_string))
         if fmt is None:
             continue
         quantum = 10.0 ** -len(fmt[1] or "")
@@ -158,7 +185,7 @@ def check_step_capacity(
     warnings: list[str],
 ) -> dict[str, Any]:
     """Compare same-direction sampled currents against source counters without crossing a step boundary."""
-    from .neware import NewareAdapter, _duration_to_seconds, _first_existing, _record_span
+    from .neware import _STEP_TYPE_COLUMNS, NewareAdapter, _duration_to_seconds, _first_existing, _record_span
 
     if seconds is None:
         return _unchecked("No verified elapsed-time axis.")
@@ -171,7 +198,7 @@ def check_step_capacity(
         return _unchecked("No instrument capacity column with declared Ah or mAh units.")
     current_col = current_cols[0]
     current_scale = _scale(current_col, _CURRENT)
-    type_col = _first_existing(records.columns, ("Step Type", "Status"))
+    type_col = _first_existing(records.columns, _STEP_TYPE_COLUMNS)
     time_col = _first_existing(records.columns, NewareAdapter.column_aliases["step_time_s"])
     total_col = _first_existing(records.columns, ("Total Time", "Test Time"))
     record_id = _first_existing(records.columns, NewareAdapter.column_aliases["record_index"])
@@ -186,11 +213,10 @@ def check_step_capacity(
     else:
         # Without a summary match, compare only a record counter, using recorded
         # IDs or a complete time-in-step column to detect successive occurrences.
-        ids = [
-            _first_existing(records.columns, (key, alias))
-            for key, alias in (("Cycle ID", "Cycle Index"), ("Step ID", "Step Index"))
-        ]
-        if time_col is None and (ids[1] is None or records[ids[1]].isna().any()):
+        cycle_id = _first_existing(records.columns, NewareAdapter.column_aliases["cycle_index"])
+        step_id = _first_existing(records.columns, NewareAdapter.column_aliases["step_index"])
+        step_number = _first_existing(records.columns, ("Step Number",))
+        if time_col is None and (step_id is None or records[step_id].isna().any()):
             return _unchecked("The records have no verifiable step boundaries.")
         starts = pd.Series(False, index=records.index)
         if time_col is not None:
@@ -198,7 +224,7 @@ def check_step_capacity(
             if times.isna().any():
                 return _unchecked("Time in step is incomplete.")
             starts |= times.diff() < 0
-        for col in (type_col, *ids):
+        for col in (type_col, cycle_id, step_id, step_number):
             if col is not None:
                 starts |= records[col].ne(records[col].shift())
         starts.iloc[0] = True

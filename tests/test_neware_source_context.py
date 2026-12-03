@@ -155,7 +155,8 @@ def test_main_and_continuation_workbooks_give_one_source_context(tmp_path):
     assert _info(context, "unit", "Start time")[0] == {
         "key": "Start time",
         "value": "2025-08-06 10:00:00",
-        "at": {"file": "T.xlsx", "sheet": "unit", "row": 3},
+        "at": {"file": str(main), "sheet": "unit", "row": 3, "column": 1},
+        "value_columns": [3],
     }
     assert _info(context, "test", "Nominal capacity")[0]["value"] == "-"  # not interpreted
     assert _info(context, "test", "Current range")[0]["value"] == "+12/-12A"
@@ -167,7 +168,7 @@ def test_main_and_continuation_workbooks_give_one_source_context(tmp_path):
     assert set(roles) == {"programme", "instrument_cycles", "instrument_steps", "events", "idle"}
     plan = roles["programme"]
     assert (plan["file"], plan["sheet"], plan["title"], plan["header_row"]) == (
-        "T.xlsx",
+        str(main),
         "test",
         "Step plan",
         8,
@@ -182,13 +183,22 @@ def test_clock_offsets_between_sheets_are_reported_not_changed(tmp_path):
     main = tmp_path / "T.xlsx"
     _main_workbook(main)
     df, report = bds.read_with_report(main, cycler="neware")
-    offsets = {tuple(o["compared"]): o["seconds"] for o in report.metadata["source_context"]["clock_offsets"]}
-    assert offsets[("first record Date", "unit Start time")] == 3600
-    assert offsets[("first record Date", "test Start time")] == 3600
-    assert offsets[("first record Date", "first step onset")] == 3600
-    assert offsets[("first record Date", "first logged event")] == 0
-    assert any("unit Start time is +3600 s from the first record Date" in w for w in report.warnings)
-    assert not any("first logged event" in w for w in report.warnings)
+    context = report.metadata["source_context"]
+    landmarks = {tuple(o["compared"]): o["seconds"] for o in context["clock_landmark_differences"]}
+    assert landmarks[("first record Date", "unit Start time")] == 3600
+    assert landmarks[("first record Date", "test Start time")] == 3600
+    assert len(context["clock_offsets"]) == 1
+    offset = context["clock_offsets"][0]
+    assert offset["compared"] == ["first record Date", "first step onset"]
+    assert offset["seconds"] == 3600 and offset["basis"] == "matched_step_start"
+    assert offset["at"][0] == {
+        "file": str(main),
+        "sheet": "record",
+        "row": 2,
+        "column": RECORD_HEADER.index("Date") + 1,
+        "record": "1",
+    }
+    assert any("first step onset is +3600 s from the first record Date" in w for w in report.warnings)
     assert str(df["date_time"][0]).startswith("2025-08-06 09:00:00")  # the record clock is kept
 
 
@@ -210,13 +220,13 @@ def test_continuation_information_is_kept_once_or_flagged_when_it_differs(tmp_pa
     _continuation(cont, with_unit=(55, 1, 5))
     _, report = bds.read_with_report(main, cycler="neware")
     device = _info(report.metadata["source_context"], "unit", "device")
-    assert len(device) == 1 and device[0]["also_in"][0]["file"] == "T_1.xlsx"
+    assert len(device) == 1 and device[0]["also_in"][0]["file"] == str(cont)
 
     _continuation(cont, with_unit=(55, 1, 6))
     _, report = bds.read_with_report(main, cycler="neware")
     device = _info(report.metadata["source_context"], "unit", "device")
     assert [d["value"] for d in device] == [[55, 1, 5], [55, 1, 6]]
-    assert any("unit 'device' differs between T.xlsx" in w for w in report.warnings)
+    assert any(f"unit 'device' differs between {main}" in w for w in report.warnings)
 
 
 def test_convert_writes_the_source_context_beside_the_export(tmp_path):
