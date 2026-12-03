@@ -20,8 +20,11 @@ from ..reports import ColumnProvenance, DetectionResult
 from ..schema import SOURCE_TIME_TIE
 from .base import AdapterResult
 from .generic import GenericAdapter
-from .neware_capacity import capacity_quanta, check_step_capacity
+from .neware_capacity import capacity_quanta, check_step_capacity, xls_capacity_quanta
 from .neware_clocks import RecordClock, reconcile_record_clocks
+from .neware_context import ClockReference, read_neware_source_context, workbook_labels
+
+_STEP_TYPE_COLUMNS = ("Step Type", "Status", "Step Name")
 
 
 class NewareAdapter(GenericAdapter):
@@ -76,6 +79,7 @@ class NewareAdapter(GenericAdapter):
             "Relative Time",
             "Relative Time(h:min:s.ms)",
             "Relative Time (h:min:s.ms)",
+            "Record Time(h:min:s.ms)",
             "StepTime(s)",
             "Step Time(s)",
             "时间(s)",
@@ -107,6 +111,7 @@ class NewareAdapter(GenericAdapter):
             "Record",
             "Record Index",
             "Data serial number",
+            "Record Number",
         ),
         "date_time": (
             "Realtime",
@@ -144,6 +149,7 @@ class NewareAdapter(GenericAdapter):
         "charge_energy_wh": ("Engy_Chg(mWh)", "Charge Energy(mWh)", "充电能量(mWh)"),
         "discharge_energy_wh": ("Engy_DChg(mWh)", "Discharge Energy(mWh)", "放电能量(mWh)"),
         "power_w": ("Power(mW)",),
+        "status": ("Step Name",),
         "internal_resistance_ohm": ("DCIR(O)", "DCIR(Ω)"),
     }
 
@@ -344,7 +350,7 @@ class NewareAdapter(GenericAdapter):
 
     @staticmethod
     def _derive_detail_capacity_energy(raw: pl.DataFrame, result: AdapterResult) -> AdapterResult:
-        status_source = _first_existing(raw.columns, ("Status", "Step Type"))
+        status_source = _first_existing(raw.columns, ("Status", "Step Type", "Step Name"))
         if status_source is None:
             return result
         df = result.data
@@ -478,6 +484,7 @@ class NewareAdapter(GenericAdapter):
         context_columns = {
             "Step Type": "NEWARE Step Type",
             "NEWARE Step Type": "NEWARE Step Type",
+            "Step Name": "NEWARE Step Type",
             SOURCE_TIME_TIE: SOURCE_TIME_TIE,
             "Source Elapsed Time": "Source Elapsed Time",
             "Source Step Time": "Source Step Time",
@@ -636,6 +643,7 @@ def _read_neware_record_workbook(
 ) -> AdapterResult:
     frames = []
     record_sheet_refs: list[str] = []
+    record_sheet_sources: list[tuple[Path, str, list[str]]] = []
     record_path_refs: list[str] = []
     warnings: list[str] = []
 
@@ -644,14 +652,23 @@ def _read_neware_record_workbook(
         if record_paths
         else _neware_record_workbooks(path, sheet_names)
     )
+    test_workbooks: list[tuple[Path, list[str], str]] = []
     for workbook_path, names in workbook_sources:
         selected = [sheet for sheet in record_sheets if sheet in names] if workbook_path == path else []
         if not selected:
             selected = _neware_record_sheets(names)
+        test_workbooks.append(
+            (workbook_path, list(names), "main" if workbook_path == path else "continuation")
+        )
         for sheet in selected:
-            frame = _read_excel_sheet_as_pandas(workbook_path, sheet, pd).dropna(how="all")
+            frame = _read_excel_sheet_as_pandas(workbook_path, sheet, pd, worksheet_rows=True).dropna(
+                how="all"
+            )
             if frame.empty:
                 continue
+            record_sheet_sources.append((workbook_path, sheet, list(frame.columns)))
+            frame["__bds_source_sheet"] = len(record_sheet_sources) - 1
+            frame["__bds_source_row"] = frame.index
             frames.append(frame)
             record_sheet_refs.append(f"{workbook_path.name}:{sheet}")
         if selected:
@@ -677,7 +694,6 @@ def _read_neware_record_workbook(
         "sheet_selection": selection,
     }
     metadata.update(order_metadata)
-
     step_frame = _read_optional_neware_context_sheet(path, sheet_names, "step", pd)
     cycle_frame = _read_optional_neware_context_sheet(path, sheet_names, "cycle", pd)
     combined, context_metadata = _append_record_context_from_summaries(
@@ -692,6 +708,24 @@ def _read_neware_record_workbook(
             "NEWARE step sheet not joined: its row order, identifiers and record runs did not give a "
             "consistent assignment and a complete unambiguous date assignment could not be verified."
         )
+    first_step_at = None
+    step_time = _first_existing(combined.columns, NewareAdapter.column_aliases["step_time_s"])
+    if (
+        step_frame is not None
+        and "__bds_step_row" in combined
+        and combined["__bds_step_row"].iloc[0] == 0
+        and step_time is not None
+        and _duration_to_seconds(combined[step_time].iloc[0]) == 0
+    ):
+        step_sheet = next(name for name in sheet_names if name.strip().casefold() == "step")
+        main_label = workbook_labels([p for p, _, _ in test_workbooks])[path]
+        first_step_at = {"file": main_label, "sheet": step_sheet, "row": int(step_frame.index[0])}
+    metadata["source_context"], context_warnings = _record_workbook_source_context(
+        combined, test_workbooks, record_sheet_sources, first_step_at, pd
+    )
+    warnings.extend(context_warnings)
+    combined = combined.drop(columns=["__bds_source_sheet", "__bds_source_row"])
+
     record_id = _first_existing(combined.columns, NewareAdapter.column_aliases["record_index"])
     durations = _matched_step_durations(combined, step_frame, record_id)
     if durations:
@@ -699,7 +733,7 @@ def _read_neware_record_workbook(
         metadata["neware_step_duration_record_count"] = len(combined)
         if record_id:
             metadata["neware_step_duration_record_column"] = record_id
-    clock, resolution = _set_record_clock(combined, durations, pd, metadata, warnings)
+    clock = _set_record_clock(combined, durations, pd, metadata, warnings)
     # Each compared source must support the declared precision. General-format
     # inputs have no declared rounding allowance.
     quanta = [part.attrs.get("neware_quanta", {}) for part in frames]
@@ -707,11 +741,65 @@ def _read_neware_record_workbook(
         column: min(values.get(column, 0.0) for values in quanta) for column in set().union(*quanta)
     }
     metadata["step_capacity_check"] = check_step_capacity(
-        combined, step_frame, clock, pd, resolution=resolution, warnings=warnings
+        combined, step_frame, clock.seconds.tolist(), pd, resolution=clock.tick, warnings=warnings
     )
+    metadata["step_capacity_check"]["time_column"] = clock.name
     combined = combined.drop(columns=["__bds_step_row"], errors="ignore")
     metadata.update({"raw_rows": len(combined), "raw_columns": [str(col) for col in combined.columns]})
     return AdapterResult(_pandas_to_polars_frame(combined, pd), warnings=warnings, metadata=metadata)
+
+
+def _record_workbook_source_context(
+    combined: Any,
+    workbooks: list[tuple[Path, list[str], str]],
+    record_sheet_sources: list[tuple[Path, str, list[str]]],
+    first_step_at: dict[str, Any] | None,
+    pd: Any,
+) -> tuple[dict[str, Any], list[str]]:
+    """Locate source Date cells in the workbooks after the record rows have been ordered."""
+    date_col = _first_existing(combined.columns, NewareAdapter.column_aliases["date_time"])
+    record_id = _first_existing(combined.columns, NewareAdapter.column_aliases["record_index"])
+    endpoints: dict[str, ClockReference] = {}
+    labels = workbook_labels([p for p, _, _ in workbooks])
+
+    def clock_at(position: int) -> ClockReference | None:
+        file, sheet, columns = record_sheet_sources[int(combined["__bds_source_sheet"].iloc[position])]
+        if date_col is None or date_col not in columns:
+            return None
+        at = {
+            "file": labels[file],
+            "sheet": sheet,
+            "row": int(combined["__bds_source_row"].iloc[position]),
+            "column": columns.index(date_col) + 1,
+        }
+        if record_id is not None:
+            at["record"] = str(combined[record_id].iloc[position])
+        return combined[date_col].iloc[position], at
+
+    for name, position in (("first record Date", 0), ("last record Date", -1)):
+        if (reference := clock_at(position)) is not None:
+            endpoints[name] = reference
+
+    unique_positions: Any = None
+
+    def record_clock(number: int) -> ClockReference | None:
+        nonlocal unique_positions
+        if record_id is None:
+            return None
+        if unique_positions is None:
+            ids = pd.Index(pd.to_numeric(combined[record_id], errors="coerce"))
+            unique = ~ids.duplicated(keep=False)
+            unique_positions = pd.Series(range(len(ids)), index=ids).iloc[unique]
+        position = unique_positions.get(number)
+        return clock_at(int(position)) if position is not None else None
+
+    return read_neware_source_context(
+        workbooks,
+        skip_sheet=_is_neware_record_sheet,
+        record_endpoints=endpoints,
+        first_step_at=first_step_at,
+        record_clock=record_clock if date_col is not None and record_id is not None else None,
+    )
 
 
 def _coerce_record_paths(value: Any) -> list[Path] | None:
@@ -1176,13 +1264,22 @@ def _read_optional_neware_context_sheet(
     sheet = next((name for name in sheet_names if str(name).strip().lower() == target), None)
     if sheet is None:
         return None
-    frame = _read_excel_sheet_as_pandas(path, sheet, pd).dropna(how="all")
+    frame = _read_excel_sheet_as_pandas(path, sheet, pd, worksheet_rows=True).dropna(how="all")
     return None if frame.empty else frame
 
 
-def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any) -> Any:
+def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any, *, worksheet_rows: bool = False) -> Any:
     if path.suffix.lower() != ".xlsx":
-        return pd.read_excel(path, sheet_name=sheet)
+        frame = pd.read_excel(path, sheet_name=sheet)
+        if worksheet_rows:
+            frame.index = pd.RangeIndex(start=2, stop=len(frame) + 2)
+        if (
+            path.suffix.lower() == ".xls"
+            and not frame.empty
+            and (sheet.strip().lower() == "step" or _is_neware_record_sheet(sheet))
+        ):
+            frame.attrs["neware_quanta"] = xls_capacity_quanta(path, sheet, frame)
+        return frame
 
     from openpyxl import load_workbook
 
@@ -1191,10 +1288,10 @@ def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any) -> Any:
         worksheet = workbook[sheet]
         with suppress(Exception):
             worksheet.reset_dimensions()
-        rows = worksheet.iter_rows(values_only=True)
+        rows = enumerate(worksheet.iter_rows(values_only=True), start=1)
         header: list[str] | None = None
         columns: dict[str, list[Any]] = {}
-        for row in rows:
+        for _, row in rows:
             if _is_empty_row(row):
                 continue
             header = _dedupe_columns([_clean_header_cell(value, index) for index, value in enumerate(row)])
@@ -1204,7 +1301,8 @@ def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any) -> Any:
             return pd.DataFrame()
 
         width = len(header)
-        for row in rows:
+        source_rows = []
+        for row_number, row in rows:
             if _is_empty_row(row):
                 continue
             values = list(row[:width])
@@ -1214,7 +1312,9 @@ def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any) -> Any:
                 continue
             for name, value in zip(header, values, strict=True):
                 columns[name].append(value)
-        frame = pd.DataFrame(columns)
+            if worksheet_rows:
+                source_rows.append(row_number)
+        frame = pd.DataFrame(columns, index=source_rows if worksheet_rows else None)
         if sheet.strip().lower() in {"step", "record"} or _is_neware_record_sheet(sheet):
             frame.attrs["neware_quanta"] = capacity_quanta(worksheet, header, frame)
         return frame
@@ -1332,7 +1432,7 @@ def _set_record_clock(
     pd: Any,
     metadata: dict[str, Any],
     warnings: list[str],
-) -> tuple[list[float], float]:
+) -> RecordClock:
     elapsed_col = _first_existing(frame.columns, NewareAdapter.column_aliases["test_time_s"][1:])
     step_col = _first_existing(frame.columns, NewareAdapter.column_aliases["step_time_s"])
     date_col = _first_existing(frame.columns, NewareAdapter.column_aliases["date_time"])
@@ -1356,7 +1456,7 @@ def _set_record_clock(
         ("Cycle Index", "Cycle ID", "Cycle"),
         ("Step Index", "Step ID", "Step"),
         ("Step Number",),
-        ("Step Type", "Status"),
+        _STEP_TYPE_COLUMNS,
     ):
         name = _first_existing(frame.columns, aliases)
         if name:
@@ -1404,10 +1504,21 @@ def _set_record_clock(
             f"NEWARE {selected.name}: retained {int(tied.sum())} equal source timestamps in record order."
         )
     metadata.update(test_time_source=selected.name, test_time_duplicate_timestamps_adjusted=False)
-    physical = selected.seconds.tolist()
     if selected is not elapsed:
-        frame["BDS test_time_s"] = physical
-    return physical, selected.tick
+        frame["BDS test_time_s"] = selected.seconds
+    if (
+        step is not None
+        and step.tick < selected.tick
+        and details[selected.name]["within_step_ties"]
+        and details[step.name].get("agrees_within_steps")
+        and not details[step.name]["within_step_ties"]
+    ):
+        warnings.append(
+            f"NEWARE {step.name} provides finer timing within steps for the capacity check. "
+            f"The whole-test clock uses {selected.name}."
+        )
+        return step
+    return selected
 
 
 def _append_record_context_from_summaries(
@@ -1444,7 +1555,7 @@ def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, boo
     cycle_col = _first_existing(step_frame.columns, ("Cycle Index", "Cycle", "Cycle ID"))
     step_col = _first_existing(step_frame.columns, ("Step Index", "Step", "Step ID"))
     step_number_col = _first_existing(step_frame.columns, ("Step Number", "Step No.", "StepNo"))
-    step_type_col = _first_existing(step_frame.columns, ("Step Type", "Status"))
+    step_type_col = _first_existing(step_frame.columns, _STEP_TYPE_COLUMNS)
 
     if step_frame.empty:
         return frame, False, "refused"
@@ -1554,8 +1665,8 @@ def _step_context_by_order(records: Any, steps: Any, pd: Any) -> Any | None:
     are as many and have the same types, the k-th run is the k-th step. This uses no clock, so a step sheet whose
     dates are offset from the record sheet's (another time zone, daylight saving) still joins. None when the record
     sheet has no step type or time in step, or when the runs do not match the step rows."""
-    type_col = _first_existing(records.columns, ("Step Type", "Status"))
-    time_col = _first_existing(records.columns, ("Time", "Step Time", "Step Time(h:min:s.ms)"))
+    type_col = _first_existing(records.columns, _STEP_TYPE_COLUMNS)
+    time_col = _first_existing(records.columns, NewareAdapter.column_aliases["step_time_s"])
     if type_col is None or time_col is None or "NEWARE Step Type" not in steps.columns:
         return None
     seconds = pd.to_numeric(records[time_col].map(_duration_to_seconds), errors="coerce")

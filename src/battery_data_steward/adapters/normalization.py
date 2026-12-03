@@ -107,7 +107,9 @@ def normalize_raw_frame(
     _map_temperature_roles(raw, output, state, decimal_separator=decimal_separator)
     if "cycle_index" not in profile_map:  # a column the profile names was chosen by a person
         _check_cycle_columns(raw, state, decimal_separator=decimal_separator)
-    _split_undirected_accumulators(output, raw, state, decimal_separator=decimal_separator)
+    _split_undirected_accumulators(
+        output, raw, state, status_aliases=aliases.get("status", ()), decimal_separator=decimal_separator
+    )
     _derive_datetime_columns(output, raw, state, date_order=date_order)
     _derive_test_time(output, state)
     raw_current = output.get("current_a")
@@ -157,10 +159,11 @@ def _split_undirected_accumulators(
     raw: pl.DataFrame,
     state: NormalizationState,
     *,
+    status_aliases: tuple[str, ...] = (),
     decimal_separator: str | None = None,
 ) -> None:
     status_source = _find_column(
-        raw.columns, ("Status", "State", "Step Type", "Step State", "工步类型", "状态")
+        raw.columns, ("Status", "State", "Step Type", "Step State", "工步类型", "状态", *status_aliases)
     )
     statuses = (
         [_classify_status(value) for value in raw[status_source].to_list()]

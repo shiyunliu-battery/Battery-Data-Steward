@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- NEWARE record workbooks keep what the other sheets say. The `unit` and `test` cells,
+  the programmed step plan, the instrument's step and cycle summaries, the event log and
+  the idle records of the main workbook and of every continuation workbook are kept as
+  written, each value with its file, sheet, row and column, in `metadata.source_context`. That
+  section is written in the JSON conversion report beside the export (#36).
+  - Each workbook of the test is listed with its SHA-256 and role (`main` or
+    `continuation`), and named by its file name (or, when names repeat, its path
+    relative to the workbooks' common folder), never an absolute path, so the
+    section is the same on any machine.
+  - Repeated information lists the locations of its copies. Conflicting values retain
+    both locations and emit a warning. Tables preserve source headings and column positions.
+  - `clock_offsets` records differences between matched events. The first step onset
+    is one hour ahead of the corresponding sample in the SDSU HPPC workbook
+    (Zenodo 22648518). Differences between workbook endpoints and recorded samples
+    appear separately as `clock_landmark_differences`. The recorded times are preserved.
+  - User metadata cannot replace `source_context`, `step_capacity_check` or
+    `neware_timestamp_ties`. Any export whose report holds one of them gets the JSON
+    report.
+- NEWARE exports with `Record Number`, `Step Name` and `Record Time(h:min:s.ms)`
+  preserve source record IDs, step types and fractional step time. When the finer
+  step clock corroborates the within-step intervals, the capacity comparison uses it
+  directly and reports its source column. The test-wide timestamp retains its own
+  recorded precision.
 - NEWARE record workbooks: each record row's cycle, step index, step number and step type
   from the `step` sheet are now matched by order. A run of records starts wherever the
   record sheet's step type changes or its time in step goes back. When the runs and the

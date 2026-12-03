@@ -104,6 +104,14 @@ A whole-step summary total cannot independently validate the supplemented interv
 Missing counters, mixed current signs, inconsistent increments or insufficient
 coverage leave the affected intervals unassessable.
 
+Some NEWARE exports label the within-step clock `Record Time(h:min:s.ms)` and
+provide a whole-second `Absolute Time`. The table keeps the fractional readings
+in `Step Time (s)` and the recorded whole-test clock in `Test Time (s)` when the
+workbook does not establish fractional times across step boundaries. If the
+finer clock agrees within steps and resolves the within-step ties, the capacity
+check integrates the finer measured intervals. `step_capacity_check.time_column`
+identifies the source clock used for that comparison.
+
 A capacity difference beyond tolerance flags the affected step as `mismatch`
 in both modes. All records remain available. Unresolved clock contradictions
 still stop both modes, including when the input format is detected automatically.
@@ -119,3 +127,44 @@ the compared intervals), and tolerance, all in Ah. The actual tied row pairs
 are listed in `metadata.neware_timestamp_ties.pairs`, including whether each
 pair crosses a step boundary. Use record IDs to link these findings to
 exports that have been resampled.
+
+### The other sheets: `source_context`
+
+A NEWARE test can have a main Excel workbook with `record` and information
+sheets (`unit`, `test`, `cycle`, `step`, `log`, `idle`, and others). Continuation
+workbooks such as `<name>_1.xlsx` typically contain additional `record` sheets.
+BDS builds the exported table from the record sheets and writes the information
+sheets to `metadata.source_context` in the JSON report. The version is
+`bds-source-context/0.1`.
+
+- `files` lists each workbook with its name, SHA-256, role (`main` or
+  `continuation`) and sheet names. A workbook is named by its file name, or, when
+  two workbooks of the test share a file name, by its path relative to their
+  common folder. Every `file` in the section uses that name, never an absolute
+  path, so the same workbooks give the same `source_context` on any machine.
+- `information` contains the `unit` and `test` key/value cells. `at` identifies
+  the workbook name, sheet, row and column. `value_columns` gives the location of
+  each value on that row. A channel-unit entry has a `group` and `key_at` for its
+  header cell. When a key has surrounding spaces, `source_key` records the exact
+  cell text. A nominal capacity written `-` stays `-`.
+- `tables` lists programme, instrument step and cycle summaries, events, idle
+  records and other tables. `header_row`, `column_numbers` and each row's `row`
+  use one-based Excel coordinates. `columns` preserves the header text and uses
+  an empty string for an unnamed column with data. `header_row` is `null` for
+  tables without an identified header. `row_count` includes every data row, and
+  `truncated` indicates when the report carries only the first 100,000 rows.
+- `notes` contains single-cell entries such as sheet titles and source file names.
+- `clock_offsets` compares a first step onset when the step is matched and the
+  record starts at zero step time, or a logged sample event linked by a unique
+  record ID. It includes both cell locations and the difference in seconds
+  (other timestamp minus record timestamp). Differences of at least 60 seconds
+  on these comparisons also produce a warning. Reported timestamps are preserved.
+- `clock_landmark_differences` lists differences between workbook start/end times
+  and first/last recorded samples. Those can represent different events, such as
+  a test beginning before the first sample, and are available for interpretation.
+- `unread_sheets`, when present, identifies sheets that could not be read and
+  gives the reason.
+
+`also_in` locates duplicate information in continuation workbooks. Distinct
+values are retained with their corresponding workbook locations and a warning.
+The `source_context` report applies to the NEWARE record-workbook reader.

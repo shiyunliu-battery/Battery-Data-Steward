@@ -173,6 +173,10 @@ def reconcile_record_clocks(
             warnings.append(
                 f"NEWARE {selected.name} and {other.name} clocks disagree; using {selected.name}."
             )
-    if local and not _agrees(selected, local, runs):
-        warnings.append(f"NEWARE step clock and corroborated record clocks disagree; using {selected.name}.")
+    if local:
+        details[local.name]["agrees_within_steps"] = _agrees(selected, local, runs)
+        if not details[local.name]["agrees_within_steps"]:
+            warnings.append(
+                f"NEWARE step clock and corroborated record clocks disagree; using {selected.name}."
+            )
     return selected, warnings, details
