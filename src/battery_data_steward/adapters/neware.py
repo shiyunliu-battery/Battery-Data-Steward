@@ -1319,7 +1319,11 @@ def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, boo
     if step_type_col is not None:
         steps["NEWARE Step Type"] = steps[step_type_col]
         keep.append("NEWARE Step Type")
-    steps = steps[keep].dropna(subset=["__bds_start"]).sort_values("__bds_start")
+    steps["__bds_row"] = range(len(steps))  # the step sheet's own row order, to break ties between onsets
+    keep.append("__bds_row")
+    steps = (
+        steps[keep].dropna(subset=["__bds_start"]).sort_values(["__bds_start", "__bds_row"], kind="mergesort")
+    )
     if steps.empty:
         return frame, False, None
 
@@ -1390,9 +1394,9 @@ def _step_context_by_order(records: Any, steps: Any, pd: Any) -> Any | None:
     starts = (types != types.shift()) | (seconds < seconds.shift())
     starts.iloc[0] = True
     run = starts.cumsum() - 1
-    ordered = steps.sort_values(
-        "__bds_step_number" if "__bds_step_number" in steps.columns else "__bds_start", kind="mergesort"
-    ).reset_index(drop=True)
+    ordered = _steps_in_order(steps)
+    if ordered is None:
+        return None
     run_types = types[starts.to_numpy()].tolist()
     if len(run_types) != len(ordered) or run_types != ordered["NEWARE Step Type"].map(_type_key).tolist():
         return None
@@ -1400,6 +1404,19 @@ def _step_context_by_order(records: Any, steps: Any, pd: Any) -> Any | None:
     context.index = records["__bds_pos"].to_numpy()
     context.index.name = "__bds_pos"
     return context
+
+
+def _steps_in_order(steps: Any) -> Any | None:
+    """The step rows in the order they ran: by the step sheet's own onsets (its clock may be offset from the record
+    sheet's, but not against itself), ties kept in the sheet's row order. A step number only confirms that order:
+    when the numbers are complete and unique (a global count, not one that restarts in each cycle) and give another
+    order than the onsets, the order is ambiguous and None is returned, so the rows are not matched by order."""
+    ordered = steps.sort_values(["__bds_start", "__bds_row"], kind="mergesort").reset_index(drop=True)
+    if "__bds_step_number" in ordered.columns:
+        numbers = ordered["__bds_step_number"]
+        if numbers.notna().all() and numbers.is_unique and not numbers.is_monotonic_increasing:
+            return None
+    return ordered
 
 
 def _step_context_by_date(records: Any, date_col: str | None, steps: Any, pd: Any) -> Any | None:

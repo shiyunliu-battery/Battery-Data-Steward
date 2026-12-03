@@ -12,6 +12,9 @@
   - When the order does not match, the wall-clock join is still tried. It is refused when
     the record sheet's own step type disagrees with the step it would be joined to, or
     when no record lies within any step.
+  - The steps' order is the step sheet's own onsets, ties in its row order. A step number
+    only confirms it: numbers that restart in each cycle are not sorted on, and unique
+    numbers that contradict the onsets make the order ambiguous, so the clock join decides.
   - The metadata says how the rows were matched (`step_context_alignment`: `order`,
     `date` or `refused`), and a refused join is a read warning.
 - NEWARE workbook headers that state their unit twice, as BTS exports write them

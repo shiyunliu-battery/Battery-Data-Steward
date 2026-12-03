@@ -795,7 +795,14 @@ def test_short_import_alias_matches_public_api():
     assert short_bds.convert is bds.convert
 
 
-def _neware_workbook(path, *, step_dates, record_types):
+def _neware_workbook(
+    path,
+    *,
+    step_dates,
+    record_types,
+    step_numbers=(1, 2, 3, 4),
+    step_types=("CC Chg", "Rest", "CC Chg", "Rest"),
+):
     """A NEWARE record workbook: a CC charge, a rest and a repeat of both, in the step sheet with ``step_dates``
     (onset, end) and in the record sheet with ``record_types``."""
     pd = pytest.importorskip("pandas")
@@ -805,8 +812,8 @@ def _neware_workbook(path, *, step_dates, record_types):
             {
                 "Cycle Index": [1, 1, 2, 2],
                 "Step Index": [1, 2, 1, 2],
-                "Step Number": [1, 2, 3, 4],
-                "Step Type": ["CC Chg", "Rest", "CC Chg", "Rest"],
+                "Step Number": list(step_numbers),
+                "Step Type": list(step_types),
                 "Step Time": ["00:00:02"] * 4,
                 "Oneset Date": [start for start, _ in step_dates],
                 "End Date": [end for _, end in step_dates],
@@ -864,3 +871,37 @@ def test_a_neware_step_sheet_that_matches_neither_by_order_nor_by_clock_is_not_j
     assert report.metadata["step_context_alignment"] == "refused"
     assert any("step sheet not joined" in warning for warning in report.warnings)
     assert "step_index" not in df.columns or df["step_index"].null_count() == df.height
+
+
+# the step sheet's clock the same as the record sheet's, one step every two seconds
+ALIGNED = [(f"2025-08-06 09:00:0{2 * i}", f"2025-08-06 09:00:0{2 * i + 1}") for i in range(4)]
+
+
+def test_neware_steps_numbered_again_in_each_cycle_keep_the_order_they_ran_in(tmp_path):
+    raw = tmp_path / "restarting.xlsx"
+    # four charges in a row, numbered 1, 2 in each cycle: the order is the sheet's onsets, not the step numbers
+    _neware_workbook(
+        raw,
+        step_dates=ALIGNED,
+        record_types=["CC Chg"] * 8,
+        step_numbers=(1, 2, 1, 2),
+        step_types=["CC Chg"] * 4,
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_context_alignment"] == "order"
+    assert df["cycle_index"].to_list() == [1, 1, 1, 1, 2, 2, 2, 2]
+    assert df["step_index"].to_list() == [1, 1, 2, 2, 1, 1, 2, 2]
+
+
+def test_neware_step_numbers_that_contradict_the_onsets_are_not_used_to_order_the_steps(tmp_path):
+    raw = tmp_path / "contradicting.xlsx"
+    # unique step numbers in another order than the onsets: by order is ambiguous, so the clock join decides
+    _neware_workbook(
+        raw,
+        step_dates=ALIGNED,
+        record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2,
+        step_numbers=(1, 3, 2, 4),
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_context_alignment"] == "date"
+    assert df["cycle_index"].to_list() == [1, 1, 1, 1, 2, 2, 2, 2]
