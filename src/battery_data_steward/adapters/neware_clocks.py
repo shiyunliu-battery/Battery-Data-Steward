@@ -8,6 +8,8 @@ from typing import Any
 
 from ..exceptions import InconsistentSourceError, UnsupportedFormatError
 
+_CLOCK_EPSILON_S = 1e-8
+
 
 @dataclass
 class RecordClock:
@@ -29,15 +31,18 @@ def _check(clock: RecordClock, boundaries: Any) -> None:
         clock.problem = "duplicate timestamp inside a step"
 
 
-def _agrees(left: RecordClock, right: RecordClock, runs: Any = None) -> bool:
-    """Two endpoint differences can disagree by the sum of the clocks' reporting quanta."""
+def _interval_residual_span(left: RecordClock, right: RecordClock, runs: Any = None) -> float:
+    """Largest interval difference, independent of each clock's origin within a run."""
     residual = left.seconds - right.seconds
     if runs is None:
-        span = residual.max() - residual.min()
-    else:
-        groups = residual.groupby(runs, sort=False)
-        span = (groups.max() - groups.min()).max()
-    return bool(span <= left.tick + right.tick + 1e-8)
+        return float(residual.max() - residual.min())
+    groups = residual.groupby(runs, sort=False)
+    return float((groups.max() - groups.min()).max())
+
+
+def _agrees(left: RecordClock, right: RecordClock, runs: Any = None) -> bool:
+    """Two endpoint differences can disagree by the sum of the clocks' reporting quanta."""
+    return _interval_residual_span(left, right, runs) <= left.tick + right.tick + _CLOCK_EPSILON_S
 
 
 def reconcile_record_clocks(
@@ -98,7 +103,21 @@ def reconcile_record_clocks(
             "problem": clock.problem,
         }
     if len(usable) == 2 and _agrees(*usable):
-        selected = usable[0]
+        selected, alternative = usable
+        # Agreement at the elapsed clock's precision can hide finer intervals.
+        # Confirm that detail within each step and keep the wall clock's observed gaps.
+        if (
+            local is not None
+            and max(alternative.tick, local.tick) < selected.tick
+            and _agrees(alternative, local, runs)
+            and _interval_residual_span(selected, alternative, runs)
+            > alternative.tick + local.tick + _CLOCK_EPSILON_S
+        ):
+            warnings.append(
+                f"NEWARE {local.name} corroborates finer intervals in {alternative.name}; "
+                f"using {alternative.name} instead of {selected.name}."
+            )
+            selected = alternative
     elif len(usable) == 2:
         if step_global:
             matches = [clock for clock in usable if _agrees(clock, step_global)]

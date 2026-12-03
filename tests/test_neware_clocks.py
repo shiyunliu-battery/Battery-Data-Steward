@@ -10,7 +10,7 @@ import bds
 from battery_data_steward.exceptions import UnsupportedFormatError
 
 
-def _workbook(path, *, elapsed, step, wall=None, types=None, summary=None):
+def _workbook(path, *, elapsed, step, wall=None, types=None, summary=None, capacity_mah=None):
     pd = pytest.importorskip("pandas")
     count = len(step)
     records = {
@@ -25,6 +25,8 @@ def _workbook(path, *, elapsed, step, wall=None, types=None, summary=None):
         records["Date"] = [
             (pd.Timestamp("2025-10-26 01:00:00") + pd.Timedelta(seconds=t)).isoformat() for t in wall
         ]
+    if capacity_mah is not None:
+        records["Capacity(mAh)"] = capacity_mah
     with pd.ExcelWriter(path) as writer:
         pd.DataFrame(records).to_excel(writer, sheet_name="record", index=False)
         if summary:
@@ -46,6 +48,53 @@ def test_bad_elapsed_clock_does_not_change_integrated_charge(tmp_path, elapsed):
     assert charge_mah == pytest.approx(0.97222222)
     assert report.metadata["test_time_source"] == "Date"
     assert any("Total Time(s)" in message for message in report.warnings)
+
+
+@pytest.mark.parametrize("with_counter", [False, True])
+def test_finer_wall_and_step_clocks_resolve_monotonic_rounded_elapsed(tmp_path, with_counter):
+    expected = [0, 0.6, 1.6, 2.6]
+    path = _workbook(
+        tmp_path / "rounded-elapsed.xlsx",
+        elapsed=[0, 1, 2, 3],
+        step=expected,
+        wall=expected,
+        capacity_mah=[2 * seconds / 3.6 for seconds in expected] if with_counter else None,
+    )
+    rows, report = bds.read_with_report(path)
+    assert rows["test_time_s"].to_list() == pytest.approx(expected)
+    assert report.metadata["test_time_source"] == "Date"
+    assert any("finer" in warning and "Step Time" in warning for warning in report.warnings)
+    if with_counter:
+        check = report.metadata["step_capacity_check"]
+        assert check["status"] == "checked"
+        assert check["steps"][0]["comparisons"][0]["integrated_ah"] == pytest.approx(2 * 2.6 / 3600)
+
+
+@pytest.mark.parametrize("step", [[0, 1, 2, 3], [0, 0.9, 1.9, 2.9], [0] * 4])
+def test_finer_wall_clock_without_matching_fine_step_time_keeps_elapsed(tmp_path, step):
+    path = _workbook(
+        tmp_path / "uncorroborated-wall.xlsx",
+        elapsed=[0, 1, 2, 3],
+        step=step,
+        wall=[0, 0.6, 1.6, 2.6],
+    )
+    rows, report = bds.read_with_report(path, cycler="neware")
+    assert rows["test_time_s"].to_list() == [0, 1, 2, 3]
+    assert report.metadata["test_time_source"] == "Total Time(s)"
+
+
+def test_finer_wall_clock_preserves_observed_inter_step_gap(tmp_path):
+    wall = [0, 0.6, 1.6, 3.6, 10.2, 10.8, 11.8, 13.8]
+    path = _workbook(
+        tmp_path / "two-steps.xlsx",
+        elapsed=[0, 1, 2, 4, 10, 11, 12, 14],
+        step=[0, 0.6, 1.6, 3.6] * 2,
+        wall=wall,
+        types=["CC Chg"] * 4 + ["Rest"] * 4,
+    )
+    rows, report = bds.read_with_report(path, cycler="neware")
+    assert rows["test_time_s"].to_list() == pytest.approx(wall)
+    assert report.metadata["test_time_source"] == "Date"
 
 
 def test_equal_elapsed_and_date_within_one_step_use_step_time(tmp_path):

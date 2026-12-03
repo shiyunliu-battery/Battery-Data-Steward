@@ -58,9 +58,12 @@ The reader checks the whole-test elapsed clock, wall clock, and time in step
 before assigning elapsed seconds. Each candidate must cover every sample.
 Duplicate times are admissible only at an independently identified step
 boundary. The reader compares the clocks' intervals at their encoded precision
-and reports conflicting clocks and its choice. A complete step summary can
-supply active duration across successive steps when a global clock corroborates
-the intervals between them. An unresolved clock conflict stops the read.
+and reports its choice. If the whole-test clocks agree at the elapsed clock's
+coarse precision, the reader can retain finer wall-clock intervals corroborated
+by time in step. This preserves the observed wall-clock gaps between steps.
+A complete step summary can supply active duration across successive steps
+when a global clock corroborates the intervals between them. An unresolved
+clock conflict stops the read.
 
 For a verified simultaneous boundary pair, the exported samples are separated
 by up to one microsecond to retain strict ordering. The charge check uses the

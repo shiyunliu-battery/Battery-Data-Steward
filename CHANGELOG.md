@@ -9,21 +9,15 @@
   rows were matched by wall clock only. A step sheet whose dates were an hour ahead of the
   record sheet's (another time zone, or daylight saving) gave each row the numbers of
   another step: rests were read as pulses and pulses as rests, with no warning.
-  - When the order does not match, the wall-clock join is still tried. It is refused when
-    the record sheet's own step type disagrees with the step it would be joined to, or
-    when no record lies within any step.
-  - The steps' order is the step sheet's own onsets, ties in its row order. A step number
-    only confirms it: numbers that restart in each cycle are not sorted on, and unique
-    numbers that contradict the onsets make the order ambiguous, so the clock join decides.
+  - The step sheet's row order is checked against record runs and available identifiers.
+    A wall-clock fallback requires complete, unique assignments in order.
   - The metadata says how the rows were matched (`step_context_alignment`: `order`,
     `date` or `refused`), and a refused join is a read warning.
-- NEWARE record workbooks whose elapsed time (`Total Time`) repeats a value where one step
-  ends and the next begins keep it as the test time, each repeat moved 1 µs on. Before, any
-  repeat made BDS derive the test time from the `Date` column (when that column never goes
-  back), which BTS exports write in whole seconds: a pulse sampled every 0.1 s had up to ten samples on one second, 1 µs
-  apart, and BFL refused every such pulse as too sparsely sampled. The `Date` column is
-  still used when the elapsed time goes back. The metadata names the source
-  (`test_time_source`).
+- NEWARE record workbooks reconcile elapsed, wall and step clocks at their encoded precision.
+  Finer wall-clock intervals can be retained when the step clock corroborates them.
+  Only verified boundary ties are separated for export. The report records the selected
+  clock and compares integrated current with available instrument capacity counters.
+  Unresolved clock or capacity contradictions stop the read.
 - NEWARE workbook headers that state their unit twice, as BTS exports write them
   (`Voltage(V)(V)`, `Current(A)(A)`), are read with the unit once. Such files were refused
   before: no voltage or current column was found.
