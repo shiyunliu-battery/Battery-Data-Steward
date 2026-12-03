@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- NEWARE record workbooks keep what the other sheets say. The `unit` and `test` cells,
+  the programmed step plan, the instrument's step and cycle summaries, the event log and
+  the idle records of the main workbook and of every continuation workbook are kept as
+  written, each value with its file, sheet and row, in `metadata.source_context`. That
+  section is written in the JSON conversion report beside the export (#36).
+  - Each workbook of the test is listed with its SHA-256 and role (`main` or
+    `continuation`).
+  - Information repeated in a continuation is kept once; a value that differs is kept
+    from both, with a warning.
+  - The report compares the clocks the sheets give for the start and end of the test.
+    In the SDSU HPPC workbook (Zenodo 22648518) the `record` and `log` sheets run one
+    hour behind the `unit`, `test` and `step` sheets. That is now a read warning and a
+    `clock_offsets` entry; no time is changed.
+  - User metadata cannot replace `source_context`, `step_capacity_check` or
+    `neware_timestamp_ties`. Any export whose report holds one of them gets the JSON
+    report.
 - NEWARE record workbooks: each record row's cycle, step index, step number and step type
   from the `step` sheet are now matched by order. A run of records starts wherever the
   record sheet's step type changes or its time in step goes back. When the runs and the

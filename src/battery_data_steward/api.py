@@ -408,7 +408,7 @@ def convert(
                 report_path,
                 report_formats=report_formats,
             )
-        elif write_sidecars or _has_neware_record_evidence(report):
+        elif write_sidecars or _has_source_evidence(report):
             _write_json_conversion_sidecar(report, output_path)
 
         if write_sidecars and report.metadata:
@@ -533,7 +533,7 @@ def convert_neware_groups(
         report.metadata["neware_file_group"] = group
         _set_export_report_metadata(report, result.data, export_df, target=target)
         write_dataframe(export_df, output_path, fmt=format)
-        if write_sidecars or _has_neware_record_evidence(report):
+        if write_sidecars or _has_source_evidence(report):
             _write_json_conversion_sidecar(report, output_path)
         if write_sidecars:
             write_json(output_path.with_suffix(output_path.suffix + ".metadata.json"), report.metadata)
@@ -757,14 +757,17 @@ def _extend_quality_warnings(warnings: list[str], checks: dict[str, Any]) -> Non
             warnings.append(warning)
 
 
-def _has_neware_record_evidence(report: ConversionReport) -> bool:
-    return report.cycler == "neware" and "step_capacity_check" in report.metadata
+# report fields that carry evidence read from the source; user metadata cannot replace them, and a report
+# that has any of them is written as JSON beside the export
+_SOURCE_EVIDENCE_KEYS = ("step_capacity_check", "neware_timestamp_ties", "source_context")
+
+
+def _has_source_evidence(report: ConversionReport) -> bool:
+    return any(key in report.metadata for key in _SOURCE_EVIDENCE_KEYS)
 
 
 def _apply_conversion_user_metadata(report: ConversionReport, user_metadata: dict[str, Any]) -> None:
-    if _has_neware_record_evidence(report):
-        protected = {"step_capacity_check", "neware_timestamp_ties"}
-        user_metadata = {key: value for key, value in user_metadata.items() if key not in protected}
+    user_metadata = {key: value for key, value in user_metadata.items() if key not in _SOURCE_EVIDENCE_KEYS}
     report.metadata.update(user_metadata)
 
 
@@ -793,7 +796,7 @@ def _write_conversion_report_outputs(
         report_formats=_normalize_report_formats(report_formats),
         supported_formats=REPORT_FORMATS,
     )
-    if _has_neware_record_evidence(report):
+    if _has_source_evidence(report):
         paths.setdefault("json", _json_conversion_sidecar(output_path))
     report.metadata["report_outputs"] = {fmt: str(path) for fmt, path in paths.items()}
     for path in paths.values():

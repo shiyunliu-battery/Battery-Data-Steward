@@ -22,6 +22,7 @@ from .base import AdapterResult
 from .generic import GenericAdapter
 from .neware_capacity import capacity_quanta, check_step_capacity
 from .neware_clocks import RecordClock, reconcile_record_clocks
+from .neware_context import read_neware_source_context
 
 
 class NewareAdapter(GenericAdapter):
@@ -644,10 +645,14 @@ def _read_neware_record_workbook(
         if record_paths
         else _neware_record_workbooks(path, sheet_names)
     )
+    test_workbooks: list[tuple[Path, list[str], str]] = []
     for workbook_path, names in workbook_sources:
         selected = [sheet for sheet in record_sheets if sheet in names] if workbook_path == path else []
         if not selected:
             selected = _neware_record_sheets(names)
+        test_workbooks.append(
+            (workbook_path, list(names), "main" if workbook_path == path else "continuation")
+        )
         for sheet in selected:
             frame = _read_excel_sheet_as_pandas(workbook_path, sheet, pd).dropna(how="all")
             if frame.empty:
@@ -677,6 +682,10 @@ def _read_neware_record_workbook(
         "sheet_selection": selection,
     }
     metadata.update(order_metadata)
+    metadata["source_context"], context_warnings = _record_workbook_source_context(
+        combined, test_workbooks, record_sheet_refs
+    )
+    warnings.extend(context_warnings)
 
     step_frame = _read_optional_neware_context_sheet(path, sheet_names, "step", pd)
     cycle_frame = _read_optional_neware_context_sheet(path, sheet_names, "cycle", pd)
@@ -712,6 +721,38 @@ def _read_neware_record_workbook(
     combined = combined.drop(columns=["__bds_step_row"], errors="ignore")
     metadata.update({"raw_rows": len(combined), "raw_columns": [str(col) for col in combined.columns]})
     return AdapterResult(_pandas_to_polars_frame(combined, pd), warnings=warnings, metadata=metadata)
+
+
+def _record_workbook_source_context(
+    combined: Any, workbooks: list[tuple[Path, list[str], str]], record_sheet_refs: list[str]
+) -> tuple[dict[str, Any], list[str]]:
+    """The test's information sheets, with the first and last record's Date for the clock comparison."""
+    date_col = _first_existing(combined.columns, NewareAdapter.column_aliases["date_time"])
+    record_id = _first_existing(combined.columns, NewareAdapter.column_aliases["record_index"])
+    first = last = None
+    record_at: dict[str, Any] = {}
+    if date_col is not None and len(combined):
+        first, last = combined[date_col].iloc[0], combined[date_col].iloc[-1]
+        for name, row, ref in (
+            ("first record Date", 0, record_sheet_refs[0]),
+            ("last record Date", -1, record_sheet_refs[-1]),
+        ):
+            file, _, sheet = ref.rpartition(":")
+            record_at[name] = {"file": file, "sheet": sheet, "column": str(date_col)}
+            if record_id is not None:
+                record_at[name]["record"] = str(combined[record_id].iloc[row])
+    return read_neware_source_context(
+        workbooks,
+        skip_sheet=lambda name: (
+            _is_neware_record_sheet(name)
+            or _is_neware_detail_sheet(name)
+            or _is_neware_detail_voltage_sheet(name)
+            or _is_neware_detail_temperature_sheet(name)
+        ),
+        first_record_date=first,
+        last_record_date=last,
+        record_date_at=record_at,
+    )
 
 
 def _coerce_record_paths(value: Any) -> list[Path] | None:

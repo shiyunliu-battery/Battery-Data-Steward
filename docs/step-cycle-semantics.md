@@ -119,3 +119,35 @@ the compared intervals), and tolerance, all in Ah. The actual tied row pairs
 are listed in `metadata.neware_timestamp_ties.pairs`, including whether each
 pair crosses a step boundary. Use record IDs to link these findings to
 exports that have been resampled.
+
+### The other sheets: `source_context`
+
+A NEWARE test exported to Excel is a main workbook holding every sheet (`unit`,
+`test`, `cycle`, `step`, `record`, `log`, `idle`, ...) and, when the records do not
+fit, continuation workbooks (`<name>_1.xlsx`, ...) holding only `record` sheets.
+The table is built from the record sheets of all of them. Everything else the
+workbooks say is kept, as written, in `metadata.source_context`
+(`version: bds-source-context/0.1`), and so in the JSON report:
+
+- `files`: each workbook of the test, with its path, SHA-256, role (`main` or
+  `continuation`) and sheet names.
+- `information`: the key/value cells of the information sheets (`unit`, `test`),
+  each with `at` = file, sheet and row. A one-row table is kept as entries with a
+  `group` (the `unit` sheet's channel units, `group: "List of unit plans"`).
+  Values are not interpreted: a nominal capacity written `-` stays `-`.
+- `tables`: each table, with `role`, file, sheet, title, header row, `columns`,
+  `row_count` and `rows` (`{row, values}`, values in column order). Roles:
+  `programme` (the step plan in `test`), `instrument_steps` (`step`),
+  `instrument_cycles` (`cycle`), `events` (`log`), `idle`, `other`. At most
+  100,000 rows are kept per table; `truncated` says when more exist.
+- `notes`: single-cell rows (sheet titles, the exported file name).
+- `clock_offsets`: the start of the test by the first record's `Date` against the
+  `unit` and `test` start times, the first step onset and the first logged event,
+  and the last record's `Date` against the `unit` end time, in seconds (other
+  minus record). An offset of a minute or more is also a read warning. No time is
+  changed: which clock is local time is for the user to establish.
+
+Information repeated in a continuation workbook is kept once, with `also_in`
+naming the other copy. A value that differs between workbooks is kept from each,
+and the read warns. The older Detail/Statis layout does not yet have a
+`source_context`.
