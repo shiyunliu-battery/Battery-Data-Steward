@@ -905,14 +905,15 @@ def _auto_process_timeseries(
     for candidate in candidates:
         adapter = adapter_by_id[str(candidate["cycler"])]
         try:
+            # Candidate normalization is permissive. Confirmed source integrity still follows the caller.
             result = adapter.process(
                 input_path,
                 profile=profile,
-                strict=strict,
+                strict=False,
                 keep_raw=keep_raw,
                 current_sign=current_sign,
                 repair_policy=repair_policy,
-                options=options,
+                options={**options, "source_strict": strict},
             )
             report = validate(result.data, strict=True)
             if report.valid:
