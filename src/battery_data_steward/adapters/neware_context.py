@@ -18,6 +18,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -100,6 +101,18 @@ def _sheet_rows(path: Path, sheet: str) -> list[tuple]:
                     values.append(cell.value)
             rows.append(tuple(values))
         return rows
+
+
+def workbook_labels(paths: list[Path]) -> dict[Path, str]:
+    """How the report names each workbook: its file name, or, when two workbooks of a test share a
+    name, its path relative to their common folder. Never an absolute path, so the same workbooks give
+    the same report on any machine."""
+    names = [path.name for path in paths]
+    if len(set(names)) == len(names):
+        return {path: path.name for path in paths}
+    resolved = {path: path.resolve() for path in paths}
+    base = Path(os.path.commonpath([str(r.parent) for r in resolved.values()]))
+    return {path: resolved[path].relative_to(base).as_posix() for path in paths}
 
 
 def _sha256(path: Path) -> str:
@@ -307,7 +320,7 @@ def _clock_evidence(
     """Separate matched event timestamps from differences between distinct landmarks."""
     landmarks: list[dict[str, Any]] = []
     offsets: list[dict[str, Any]] = []
-    main = next((info["path"] for info in context["files"] if info["role"] == "main"), None)
+    main = next((info["name"] for info in context["files"] if info["role"] == "main"), None)
     for entry in context["information"]:
         if entry["at"]["file"] != main or entry["at"]["sheet"].casefold() not in {"unit", "test"}:
             continue
@@ -415,25 +428,18 @@ def read_neware_source_context(
     tables: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
     unread_sheets: list[dict[str, str]] = []
+    labels = workbook_labels([path for path, _, _ in workbooks])
     for path, sheet_names, role in workbooks:
-        name = path.name
-        files.append(
-            {
-                "name": name,
-                "path": str(path),
-                "sha256": _sha256(path),
-                "role": role,
-                "sheets": list(sheet_names),
-            }
-        )
+        name = labels[path]
+        files.append({"name": name, "sha256": _sha256(path), "role": role, "sheets": list(sheet_names)})
         for sheet in sheet_names:
             if skip_sheet(sheet):
                 continue
             try:
-                parsed = parse_information_sheet(str(path), sheet, _sheet_rows(path, sheet))
+                parsed = parse_information_sheet(name, sheet, _sheet_rows(path, sheet))
             except Exception as exc:  # an unreadable sheet is reported, not fatal
-                warnings.append(f"NEWARE sheet {sheet!r} of {path} could not be read: {exc}")
-                unread_sheets.append({"file": str(path), "sheet": sheet, "reason": str(exc)})
+                warnings.append(f"NEWARE sheet {sheet!r} of {name} could not be read: {exc}")
+                unread_sheets.append({"file": name, "sheet": sheet, "reason": str(exc)})
                 continue
             for entry in parsed["entries"]:
                 candidates = [
@@ -442,7 +448,7 @@ def read_neware_source_context(
                     if e["at"]["sheet"] == entry["at"]["sheet"]
                     and e["key"] == entry["key"]
                     and e.get("group") == entry.get("group")
-                    and e["at"]["file"] != str(path)
+                    and e["at"]["file"] != name
                 ]
                 value = json.dumps([entry["value"], entry.get("source_key")], ensure_ascii=False)
                 same = next(
@@ -463,17 +469,17 @@ def read_neware_source_context(
                     other = candidates[0]
                     warnings.append(
                         f"NEWARE {sheet} {entry['key']!r} differs between {other['at']['file']} "
-                        f"({other['value']!r}) and {path} ({entry['value']!r}); both kept."
+                        f"({other['value']!r}) and {name} ({entry['value']!r}); both kept."
                     )
                 information.append(entry)
             for table in parsed["tables"]:
                 table["role"] = _role(sheet, table)
                 twin = next(
-                    (t for t in tables if t["file"] != str(path) and _same_table(t, table)),
+                    (t for t in tables if t["file"] != name and _same_table(t, table)),
                     None,
                 )
                 if twin is not None:
-                    twin.setdefault("also_in", []).append(str(path))
+                    twin.setdefault("also_in", []).append(name)
                 else:
                     tables.append(table)
             notes += parsed["notes"]

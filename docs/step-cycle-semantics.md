@@ -137,10 +137,13 @@ BDS builds the exported table from the record sheets and writes the information
 sheets to `metadata.source_context` in the JSON report. The version is
 `bds-source-context/0.1`.
 
-- `files` lists each workbook with its path, SHA-256, role (`main` or
-  `continuation`) and sheet names.
+- `files` lists each workbook with its name, SHA-256, role (`main` or
+  `continuation`) and sheet names. A workbook is named by its file name, or, when
+  two workbooks of the test share a file name, by its path relative to their
+  common folder. Every `file` in the section uses that name, never an absolute
+  path, so the same workbooks give the same `source_context` on any machine.
 - `information` contains the `unit` and `test` key/value cells. `at` identifies
-  the workbook path, sheet, row and column. `value_columns` gives the location of
+  the workbook name, sheet, row and column. `value_columns` gives the location of
   each value on that row. A channel-unit entry has a `group` and `key_at` for its
   header cell. When a key has surrounding spaces, `source_key` records the exact
   cell text. A nominal capacity written `-` stays `-`.

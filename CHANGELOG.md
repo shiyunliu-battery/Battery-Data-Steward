@@ -8,7 +8,9 @@
   written, each value with its file, sheet, row and column, in `metadata.source_context`. That
   section is written in the JSON conversion report beside the export (#36).
   - Each workbook of the test is listed with its SHA-256 and role (`main` or
-    `continuation`).
+    `continuation`), and named by its file name (or, when names repeat, its path
+    relative to the workbooks' common folder), never an absolute path, so the
+    section is the same on any machine.
   - Repeated information lists the locations of its copies. Conflicting values retain
     both locations and emit a warning. Tables preserve source headings and column positions.
   - `clock_offsets` records differences between matched events. The first step onset

@@ -22,7 +22,7 @@ from .base import AdapterResult
 from .generic import GenericAdapter
 from .neware_capacity import capacity_quanta, check_step_capacity, xls_capacity_quanta
 from .neware_clocks import RecordClock, reconcile_record_clocks
-from .neware_context import ClockReference, read_neware_source_context
+from .neware_context import ClockReference, read_neware_source_context, workbook_labels
 
 _STEP_TYPE_COLUMNS = ("Step Type", "Status", "Step Name")
 
@@ -718,7 +718,8 @@ def _read_neware_record_workbook(
         and _duration_to_seconds(combined[step_time].iloc[0]) == 0
     ):
         step_sheet = next(name for name in sheet_names if name.strip().casefold() == "step")
-        first_step_at = {"file": str(path), "sheet": step_sheet, "row": int(step_frame.index[0])}
+        main_label = workbook_labels([p for p, _, _ in test_workbooks])[path]
+        first_step_at = {"file": main_label, "sheet": step_sheet, "row": int(step_frame.index[0])}
     metadata["source_context"], context_warnings = _record_workbook_source_context(
         combined, test_workbooks, record_sheet_sources, first_step_at, pd
     )
@@ -759,13 +760,14 @@ def _record_workbook_source_context(
     date_col = _first_existing(combined.columns, NewareAdapter.column_aliases["date_time"])
     record_id = _first_existing(combined.columns, NewareAdapter.column_aliases["record_index"])
     endpoints: dict[str, ClockReference] = {}
+    labels = workbook_labels([p for p, _, _ in workbooks])
 
     def clock_at(position: int) -> ClockReference | None:
         file, sheet, columns = record_sheet_sources[int(combined["__bds_source_sheet"].iloc[position])]
         if date_col is None or date_col not in columns:
             return None
         at = {
-            "file": str(file),
+            "file": labels[file],
             "sheet": sheet,
             "row": int(combined["__bds_source_row"].iloc[position]),
             "column": columns.index(date_col) + 1,

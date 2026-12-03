@@ -8,7 +8,7 @@ import json
 import pytest
 
 import bds
-from battery_data_steward.adapters.neware_context import parse_information_sheet
+from battery_data_steward.adapters.neware_context import parse_information_sheet, workbook_labels
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -155,7 +155,7 @@ def test_main_and_continuation_workbooks_give_one_source_context(tmp_path):
     assert _info(context, "unit", "Start time")[0] == {
         "key": "Start time",
         "value": "2025-08-06 10:00:00",
-        "at": {"file": str(main), "sheet": "unit", "row": 3, "column": 1},
+        "at": {"file": "T.xlsx", "sheet": "unit", "row": 3, "column": 1},
         "value_columns": [3],
     }
     assert _info(context, "test", "Nominal capacity")[0]["value"] == "-"  # not interpreted
@@ -168,7 +168,7 @@ def test_main_and_continuation_workbooks_give_one_source_context(tmp_path):
     assert set(roles) == {"programme", "instrument_cycles", "instrument_steps", "events", "idle"}
     plan = roles["programme"]
     assert (plan["file"], plan["sheet"], plan["title"], plan["header_row"]) == (
-        str(main),
+        "T.xlsx",
         "test",
         "Step plan",
         8,
@@ -192,7 +192,7 @@ def test_clock_offsets_between_sheets_are_reported_not_changed(tmp_path):
     assert offset["compared"] == ["first record Date", "first step onset"]
     assert offset["seconds"] == 3600 and offset["basis"] == "matched_step_start"
     assert offset["at"][0] == {
-        "file": str(main),
+        "file": "T.xlsx",
         "sheet": "record",
         "row": 2,
         "column": RECORD_HEADER.index("Date") + 1,
@@ -220,13 +220,13 @@ def test_continuation_information_is_kept_once_or_flagged_when_it_differs(tmp_pa
     _continuation(cont, with_unit=(55, 1, 5))
     _, report = bds.read_with_report(main, cycler="neware")
     device = _info(report.metadata["source_context"], "unit", "device")
-    assert len(device) == 1 and device[0]["also_in"][0]["file"] == str(cont)
+    assert len(device) == 1 and device[0]["also_in"][0]["file"] == "T_1.xlsx"
 
     _continuation(cont, with_unit=(55, 1, 6))
     _, report = bds.read_with_report(main, cycler="neware")
     device = _info(report.metadata["source_context"], "unit", "device")
     assert [d["value"] for d in device] == [[55, 1, 5], [55, 1, 6]]
-    assert any(f"unit 'device' differs between {main}" in w for w in report.warnings)
+    assert any("unit 'device' differs between T.xlsx" in w for w in report.warnings)
 
 
 def test_convert_writes_the_source_context_beside_the_export(tmp_path):
@@ -272,3 +272,23 @@ def test_parse_table_sheet_keeps_every_row_with_its_row_number():
     assert table["columns"] == ["No.", "DataPoint", "Time", "Event"]
     assert [r["row"] for r in table["rows"]] == [2, 4]
     assert table["row_count"] == 2 and not table["truncated"]
+
+
+def test_the_source_context_names_workbooks_without_machine_paths(tmp_path):
+    main, cont = tmp_path / "T.xlsx", tmp_path / "T_1.xlsx"
+    _main_workbook(main)
+    _continuation(cont)
+    _, report = bds.read_with_report(main, cycler="neware")
+    context = report.metadata["source_context"]
+    assert [f["name"] for f in context["files"]] == ["T.xlsx", "T_1.xlsx"]
+    assert all("path" not in f for f in context["files"])
+    assert str(tmp_path) not in json.dumps(context, ensure_ascii=False)
+
+
+def test_workbooks_that_share_a_name_are_named_by_their_relative_path(tmp_path):
+    first, second = tmp_path / "a" / "Battery No.1.xls", tmp_path / "b" / "Battery No.1.xls"
+    for path in (first, second):
+        path.parent.mkdir()
+        path.write_bytes(b"")
+    assert workbook_labels([first, second]) == {first: "a/Battery No.1.xls", second: "b/Battery No.1.xls"}
+    assert workbook_labels([first]) == {first: "Battery No.1.xls"}
