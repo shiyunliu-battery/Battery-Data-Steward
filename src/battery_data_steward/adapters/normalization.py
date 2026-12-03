@@ -20,11 +20,13 @@ from ..schema import (
     CANONICAL_COLUMNS,
     LABEL_TO_SPEC,
     REQUIRED_COLUMNS,
+    SOURCE_TIME_TIE,
     aliases_for,
     canonical_label_for,
     symbol_label,
     symbol_unit,
 )
+from ..validation import _unmarked_time_reversals
 
 VALID_CURRENT_SIGN = {"preserve", "discharge-positive", "charge-positive"}
 VALID_REPAIR_POLICY = {"none", "warn", "repair"}
@@ -270,9 +272,10 @@ def repair_bds_frame(df: pl.DataFrame, *, policy: str = "warn") -> tuple[pl.Data
     adjusted = []
     previous = -math.inf
     changed = False
-    for value in times:
+    marks = df[SOURCE_TIME_TIE].to_list() if SOURCE_TIME_TIE in df.columns else [False] * df.height
+    for value, marked in zip(times, marks, strict=True):
         new_value = value
-        if new_value <= previous:
+        if new_value < previous or (new_value == previous and marked is not True):
             new_value = previous + 1e-6
             changed = True
         adjusted.append(new_value)
@@ -1338,7 +1341,6 @@ def _repair_operations(df: pl.DataFrame) -> list[str]:
     min_time = min(times)
     if abs(min_time) > 1e-12:
         operations.append("Would shift test_time_s to start at 0.")
-    sorted_times = sorted(times)
-    if any(b <= a for a, b in pairwise(sorted_times)):
+    if _unmarked_time_reversals(df, times):
         operations.append("Would offset duplicate or non-increasing test times by 1e-6 s.")
     return operations

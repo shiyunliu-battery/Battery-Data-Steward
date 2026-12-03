@@ -8,7 +8,13 @@ from itertools import pairwise
 import polars as pl
 
 from .reports import ValidationIssue, ValidationReport
-from .schema import BDS_SCHEMA_VERSION, OPTIONAL_COLUMNS, REQUIRED_COLUMNS, SUPPORTED_SCHEMA_VERSIONS
+from .schema import (
+    BDS_SCHEMA_VERSION,
+    OPTIONAL_COLUMNS,
+    REQUIRED_COLUMNS,
+    SOURCE_TIME_TIE,
+    SUPPORTED_SCHEMA_VERSIONS,
+)
 
 
 def validate(
@@ -89,12 +95,21 @@ def validate(
                     "test_time_s",
                 )
             )
-        elif any(b <= a for a, b in pairwise(times)):
+        elif _unmarked_time_reversals(df, times):
             issues.append(
                 ValidationIssue(
                     "error" if strict else "warning",
                     "non-increasing-test-time",
                     "test_time_s must be strictly increasing.",
+                    "test_time_s",
+                )
+            )
+        elif any(b == a for a, b in pairwise(times)):
+            issues.append(
+                ValidationIssue(
+                    "warning",
+                    "source-time-ties",
+                    "Equal source timestamps were retained in original record order.",
                     "test_time_s",
                 )
             )
@@ -109,3 +124,13 @@ def validate(
 
     valid = not any(issue.level == "error" for issue in issues)
     return ValidationReport(valid, schema_version, df.height, columns, issues)
+
+
+def _unmarked_time_reversals(df: pl.DataFrame, times: list[float]) -> bool:
+    marks = df[SOURCE_TIME_TIE].to_list() if SOURCE_TIME_TIE in df.columns else [False] * df.height
+    if len(times) != len(marks):
+        return any(b <= a for a, b in pairwise(times))
+    return any(
+        b < a or (b == a and marked is not True)
+        for (a, b), marked in zip(pairwise(times), marks[1:], strict=True)
+    )

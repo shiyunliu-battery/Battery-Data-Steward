@@ -134,6 +134,10 @@ filename writes the format implied by the suffix, such as `report.json`,
 `report.html`, `report.xlsx`, or `report.pdf`. If `write_sidecars=True`, report
 and metadata sidecars are written next to the output.
 
+NEWARE record-workbook conversions always include a JSON report. When no JSON
+report path is requested, BDS writes `<output filename>.conversion-report.json`
+next to the table. Capacity mismatches are reported while retaining the data.
+
 `target` selects the output schema preset. The default `bds` target writes the
 standard normalized table. Other targets write staging tables for downstream
 tools:

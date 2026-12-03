@@ -21,6 +21,7 @@ from .exceptions import (
     BatteryDataStewardError,
     ConversionError,
     FileIOError,
+    InconsistentSourceError,
     UnsupportedFormatError,
     ValidationFailed,
 )
@@ -394,8 +395,7 @@ def convert(
         raise FileIOError(f"Could not write {output_path}: {exc}") from exc
 
     user_metadata = _load_metadata(metadata)
-    if user_metadata:
-        report.metadata.update(user_metadata)
+    _apply_conversion_user_metadata(report, user_metadata)
     _set_export_report_metadata(report, df, export_df, target=target)
     report.output_path = str(output_path)
     report.columns = list(export_df.columns)
@@ -408,11 +408,8 @@ def convert(
                 report_path,
                 report_formats=report_formats,
             )
-        elif write_sidecars:
-            write_json(
-                output_path.with_suffix(output_path.suffix + ".conversion-report.json"),
-                report.to_dict(),
-            )
+        elif write_sidecars or _has_neware_record_evidence(report):
+            _write_json_conversion_sidecar(report, output_path)
 
         if write_sidecars and report.metadata:
             write_json(output_path.with_suffix(output_path.suffix + ".metadata.json"), report.metadata)
@@ -518,11 +515,7 @@ def convert_neware_groups(
             validation=validation,
             warnings=result.warnings,
             provenance=result.provenance,
-            metadata={
-                **result.metadata,
-                **user_metadata,
-                "neware_file_group": group,
-            },
+            metadata=dict(result.metadata),
             current_sign=current_sign,
             adapter_version=result.metadata.get("adapter_version"),
             support_tier=result.metadata.get("support_tier", "best_effort"),
@@ -536,12 +529,13 @@ def convert_neware_groups(
             repair_operations=list(result.metadata.get("repair_operations", [])),
             unmapped_columns=list(result.metadata.get("unmapped_columns", [])),
         )
+        _apply_conversion_user_metadata(report, user_metadata)
+        report.metadata["neware_file_group"] = group
         _set_export_report_metadata(report, result.data, export_df, target=target)
         write_dataframe(export_df, output_path, fmt=format)
+        if write_sidecars or _has_neware_record_evidence(report):
+            _write_json_conversion_sidecar(report, output_path)
         if write_sidecars:
-            write_json(
-                output_path.with_suffix(output_path.suffix + ".conversion-report.json"), report.to_dict()
-            )
             write_json(output_path.with_suffix(output_path.suffix + ".metadata.json"), report.metadata)
         reports.append(report)
 
@@ -763,6 +757,27 @@ def _extend_quality_warnings(warnings: list[str], checks: dict[str, Any]) -> Non
             warnings.append(warning)
 
 
+def _has_neware_record_evidence(report: ConversionReport) -> bool:
+    return report.cycler == "neware" and "step_capacity_check" in report.metadata
+
+
+def _apply_conversion_user_metadata(report: ConversionReport, user_metadata: dict[str, Any]) -> None:
+    if _has_neware_record_evidence(report):
+        protected = {"step_capacity_check", "neware_timestamp_ties"}
+        user_metadata = {key: value for key, value in user_metadata.items() if key not in protected}
+    report.metadata.update(user_metadata)
+
+
+def _json_conversion_sidecar(output_path: Path) -> Path:
+    return output_path.with_suffix(output_path.suffix + ".conversion-report.json")
+
+
+def _write_json_conversion_sidecar(report: ConversionReport, output_path: Path) -> None:
+    path = _json_conversion_sidecar(output_path)
+    report.metadata["report_outputs"] = {"json": str(path)}
+    write_json(path, report.to_dict())
+
+
 def _write_conversion_report_outputs(
     report: ConversionReport,
     output_path: Path,
@@ -778,6 +793,8 @@ def _write_conversion_report_outputs(
         report_formats=_normalize_report_formats(report_formats),
         supported_formats=REPORT_FORMATS,
     )
+    if _has_neware_record_evidence(report):
+        paths.setdefault("json", _json_conversion_sidecar(output_path))
     report.metadata["report_outputs"] = {fmt: str(path) for fmt, path in paths.items()}
     for path in paths.values():
         write_conversion_report(report, path)
@@ -915,11 +932,11 @@ def _auto_process_timeseries(
             )
             report = validate(result.data, strict=True)
             if report.valid:
-                if strict:
-                    return adapter, result
                 return adapter, result
             fallback = fallback or (adapter, result)
             failures.append(f"{adapter.id}: " + "; ".join(issue.message for issue in report.issues))
+        except InconsistentSourceError:
+            raise
         except BatteryDataStewardError as exc:
             failures.append(f"{adapter.id}: {exc}")
 

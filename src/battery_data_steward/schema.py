@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
 BDS_SCHEMA_VERSION = "bds-2026-05"
+SOURCE_TIME_TIE = "Source Time Tie"
 BDF_SCHEMA_VERSION = "bdf-2026-05"
 LEGACY_SCHEMA_VERSIONS = (BDF_SCHEMA_VERSION,)
 SUPPORTED_SCHEMA_VERSIONS = (BDS_SCHEMA_VERSION, *LEGACY_SCHEMA_VERSIONS)
