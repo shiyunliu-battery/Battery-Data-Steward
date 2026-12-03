@@ -17,6 +17,13 @@
     numbers that contradict the onsets make the order ambiguous, so the clock join decides.
   - The metadata says how the rows were matched (`step_context_alignment`: `order`,
     `date` or `refused`), and a refused join is a read warning.
+- NEWARE record workbooks whose elapsed time (`Total Time`) repeats a value where one step
+  ends and the next begins keep it as the test time, each repeat moved 1 µs on. Before, any
+  repeat made BDS derive the test time from the `Date` column, which BTS exports write in
+  whole seconds: a pulse sampled every 0.1 s had up to ten samples on one second, 1 µs
+  apart, and BFL refused every such pulse as too sparsely sampled. The `Date` column is
+  still used when the elapsed time goes back. The metadata names the source
+  (`test_time_source`).
 - NEWARE workbook headers that state their unit twice, as BTS exports write them
   (`Voltage(V)(V)`, `Current(A)(A)`), are read with the unit once. Such files were refused
   before: no voltage or current column was found.

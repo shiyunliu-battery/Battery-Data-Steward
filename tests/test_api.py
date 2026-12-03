@@ -802,9 +802,12 @@ def _neware_workbook(
     record_types,
     step_numbers=(1, 2, 3, 4),
     step_types=("CC Chg", "Rest", "CC Chg", "Rest"),
+    total_times=None,
+    dates=None,
 ):
     """A NEWARE record workbook: a CC charge, a rest and a repeat of both, in the step sheet with ``step_dates``
-    (onset, end) and in the record sheet with ``record_types``."""
+    (onset, end) and in the record sheet with ``record_types`` (and, when given, its ``total_times`` and
+    ``dates``)."""
     pd = pytest.importorskip("pandas")
     with pd.ExcelWriter(path) as writer:
         pd.DataFrame([["device", 31, 2, 2]]).to_excel(writer, sheet_name="unit", index=False, header=False)
@@ -824,12 +827,12 @@ def _neware_workbook(
                 "DataPoint": list(range(1, 9)),
                 "Step Type": record_types,
                 "Time": ["00:00:00", "00:00:01"] * 4,
-                "Total Time": [f"00:00:0{i}" for i in range(8)],
+                "Total Time": list(total_times or [f"00:00:0{i}" for i in range(8)]),
                 "Current(A)": [1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
                 "Voltage(V)": [3.6, 3.7, 3.65, 3.64, 3.7, 3.8, 3.75, 3.74],
                 "Capacity(Ah)": [0.0, 0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0],
                 "Energy(Wh)": [0.0, 0.004, 0.0, 0.0, 0.0, 0.004, 0.0, 0.0],
-                "Date": [f"2025-08-06 09:00:0{i}" for i in range(8)],
+                "Date": list(dates or [f"2025-08-06 09:00:0{i}" for i in range(8)]),
                 "Power(W)": [3.6, 3.7, 0.0, 0.0, 3.7, 3.8, 0.0, 0.0],
             }
         ).to_excel(writer, sheet_name="record", index=False)
@@ -875,6 +878,47 @@ def test_a_neware_step_sheet_that_matches_neither_by_order_nor_by_clock_is_not_j
 
 # the step sheet's clock the same as the record sheet's, one step every two seconds
 ALIGNED = [(f"2025-08-06 09:00:0{2 * i}", f"2025-08-06 09:00:0{2 * i + 1}") for i in range(4)]
+
+
+def test_neware_elapsed_time_that_repeats_at_a_step_boundary_keeps_its_resolution(tmp_path):
+    # Ten samples a second during a pulse: the elapsed time has 0.1 s, the Date column whole seconds, and the
+    # elapsed time repeats where a step ends and the next begins. The Date column would put up to ten samples on one
+    # second (then 1 microsecond apart); the elapsed time keeps them 0.1 s apart.
+    raw = tmp_path / "ties.xlsx"
+    total = [
+        "00:00:00.000",
+        "00:00:01.000",
+        "00:00:01.000",
+        "00:00:01.100",
+        "00:00:01.200",
+        "00:00:02.000",
+        "00:00:02.000",
+        "00:00:02.100",
+    ]
+    dates = [f"2025-08-06 09:00:0{s}" for s in (0, 1, 1, 1, 1, 2, 2, 2)]
+    _neware_workbook(
+        raw,
+        step_dates=ALIGNED,
+        record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2,
+        total_times=total,
+        dates=dates,
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["test_time_source"] == "Total Time"
+    assert df["test_time_s"].to_list() == pytest.approx(
+        [0.0, 1.0, 1.000001, 1.1, 1.2, 2.0, 2.000001, 2.1], abs=1e-9
+    )
+
+
+def test_neware_elapsed_time_that_goes_back_gives_way_to_the_date_column(tmp_path):
+    raw = tmp_path / "restart.xlsx"
+    total = ["00:00:00", "00:00:01", "00:00:02", "00:00:03", "00:00:00", "00:00:01", "00:00:02", "00:00:03"]
+    _neware_workbook(
+        raw, step_dates=ALIGNED, record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2, total_times=total
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["test_time_source"] == "Date"
+    assert df["test_time_s"].to_list() == pytest.approx([float(i) for i in range(8)])
 
 
 def test_neware_steps_numbered_again_in_each_cycle_keep_the_order_they_ran_in(tmp_path):

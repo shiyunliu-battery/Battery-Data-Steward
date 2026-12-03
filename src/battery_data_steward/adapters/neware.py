@@ -1252,7 +1252,23 @@ def _check_and_sort_record_rows(frame: Any, pd: Any) -> tuple[Any, dict[str, Any
             valid_total_times = [value for value in total_times if value is not None]
             total_time_strict = bool(valid_total_times and all(b > a for a, b in pairwise(valid_total_times)))
             metadata["total_time_strictly_increasing"] = total_time_strict
-            if not total_time_strict:
+            ties_only = bool(
+                not total_time_strict
+                and len(valid_total_times) == len(total_times)
+                and all(b >= a for a, b in pairwise(valid_total_times))
+            )
+            if ties_only:
+                # The instrument repeats its elapsed time where one step ends and the next begins. Keep it (it may
+                # be finer than the Date column: 0.1 s against whole seconds) and move each repeat 1 µs on, as the
+                # Date path does; the Date column is used only when the elapsed time goes back.
+                output["BDS test_time_s"] = _strictly_increasing(valid_total_times)
+                metadata["test_time_source"] = total_time_col
+                metadata["test_time_duplicate_timestamps_adjusted"] = True
+                warnings.append(
+                    f"NEWARE {total_time_col} repeats values (where one step ends and the next begins); "
+                    "BDS test_time_s keeps it, each repeat moved 1 microsecond on."
+                )
+            elif not total_time_strict:
                 valid_dates = times.dropna()
                 if len(valid_dates) == len(times) and _datetime_series_non_decreasing(times):
                     derived, adjusted = _strict_elapsed_seconds_from_datetimes(times, pd)
@@ -1687,6 +1703,17 @@ def _datetime_series_non_decreasing(series: Any) -> bool:
     if len(valid) <= 1:
         return True
     return bool((valid.diff().dropna().dt.total_seconds() >= 0).all())
+
+
+def _strictly_increasing(values: list[float]) -> list[float]:
+    """Non-decreasing seconds with each repeated value moved 1 microsecond past the one before it."""
+    out: list[float] = []
+    previous = float("-inf")
+    for value in values:
+        seconds = value if value > previous else previous + 1e-6
+        out.append(seconds)
+        previous = seconds
+    return out
 
 
 def _strict_elapsed_seconds_from_datetimes(series: Any, pd: Any) -> tuple[list[float | None], bool]:
