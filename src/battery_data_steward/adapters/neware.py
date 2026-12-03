@@ -8,6 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +17,11 @@ import polars as pl
 from ..exceptions import UnsupportedFormatError
 from ..io import read_table, read_table_with_metadata, read_text, xlsx_sheet_names
 from ..reports import ColumnProvenance, DetectionResult
+from ..schema import SOURCE_TIME_TIE
 from .base import AdapterResult
 from .generic import GenericAdapter
+from .neware_capacity import capacity_quanta, check_step_capacity
+from .neware_clocks import RecordClock, reconcile_record_clocks
 
 
 class NewareAdapter(GenericAdapter):
@@ -96,7 +100,14 @@ class NewareAdapter(GenericAdapter):
         ),
         "cycle_index": ("Cycle ID", "Cycle", "Cycle Index", "循环号"),
         "step_index": ("Step ID", "Step", "Step Index", "工步号"),
-        "record_index": ("DataPoint", "Data Point", "Record ID", "Record", "Record Index"),
+        "record_index": (
+            "DataPoint",
+            "Data Point",
+            "Record ID",
+            "Record",
+            "Record Index",
+            "Data serial number",
+        ),
         "date_time": (
             "Realtime",
             "DateTime",
@@ -467,6 +478,10 @@ class NewareAdapter(GenericAdapter):
         context_columns = {
             "Step Type": "NEWARE Step Type",
             "NEWARE Step Type": "NEWARE Step Type",
+            SOURCE_TIME_TIE: SOURCE_TIME_TIE,
+            "Source Elapsed Time": "Source Elapsed Time",
+            "Source Step Time": "Source Step Time",
+            "Source Wall Time": "Source Wall Time",
         }
         appended: list[str] = []
         for source, label in context_columns.items():
@@ -672,6 +687,29 @@ def _read_neware_record_workbook(
         pd=pd,
     )
     metadata.update(context_metadata)
+    if context_metadata.get("step_context_alignment") == "refused":
+        warnings.append(
+            "NEWARE step sheet not joined: its row order, identifiers and record runs did not give a "
+            "consistent assignment and a complete unambiguous date assignment could not be verified."
+        )
+    record_id = _first_existing(combined.columns, NewareAdapter.column_aliases["record_index"])
+    durations = _matched_step_durations(combined, step_frame, record_id)
+    if durations:
+        metadata["neware_step_durations"] = durations
+        metadata["neware_step_duration_record_count"] = len(combined)
+        if record_id:
+            metadata["neware_step_duration_record_column"] = record_id
+    clock, resolution = _set_record_clock(combined, durations, pd, metadata, warnings)
+    # Each compared source must support the declared precision. General-format
+    # inputs have no declared rounding allowance.
+    quanta = [part.attrs.get("neware_quanta", {}) for part in frames]
+    combined.attrs["neware_quanta"] = {
+        column: min(values.get(column, 0.0) for values in quanta) for column in set().union(*quanta)
+    }
+    metadata["step_capacity_check"] = check_step_capacity(
+        combined, step_frame, clock, pd, resolution=resolution, warnings=warnings
+    )
+    combined = combined.drop(columns=["__bds_step_row"], errors="ignore")
     metadata.update({"raw_rows": len(combined), "raw_columns": [str(col) for col in combined.columns]})
     return AdapterResult(_pandas_to_polars_frame(combined, pd), warnings=warnings, metadata=metadata)
 
@@ -1176,7 +1214,10 @@ def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any) -> Any:
                 continue
             for name, value in zip(header, values, strict=True):
                 columns[name].append(value)
-        return pd.DataFrame(columns)
+        frame = pd.DataFrame(columns)
+        if sheet.strip().lower() in {"step", "record"} or _is_neware_record_sheet(sheet):
+            frame.attrs["neware_quanta"] = capacity_quanta(worksheet, header, frame)
+        return frame
     finally:
         workbook.close()
 
@@ -1185,8 +1226,13 @@ def _is_empty_row(row: Any) -> bool:
     return not row or all(value is None or str(value).strip() == "" for value in row)
 
 
+# a unit in parentheses written twice at the end of a header, as some NEWARE BTS exports do: Voltage(V)(V)
+_REPEATED_UNIT = re.compile(r"(\([^()]+\))\s*\1$")
+
+
 def _clean_header_cell(value: Any, index: int) -> str:
     text = "" if value is None else str(value).strip()
+    text = _REPEATED_UNIT.sub(r"\1", text)
     return text or f"Column_{index + 1}"
 
 
@@ -1210,7 +1256,7 @@ def _check_and_sort_record_rows(frame: Any, pd: Any) -> tuple[Any, dict[str, Any
     warnings: list[str] = []
     output = frame
 
-    datapoint_col = _first_existing(output.columns, ("DataPoint", "Data Point", "Record Index", "Record ID"))
+    datapoint_col = _first_existing(output.columns, NewareAdapter.column_aliases["record_index"])
     if datapoint_col is not None:
         records = pd.to_numeric(output[datapoint_col], errors="coerce")
         record_order_ok = _series_non_decreasing(records)
@@ -1224,36 +1270,144 @@ def _check_and_sort_record_rows(frame: Any, pd: Any) -> tuple[Any, dict[str, Any
             )
             warnings.append(f"NEWARE record rows were sorted by {datapoint_col}.")
 
-    date_col = _first_existing(output.columns, ("Date", "Absolute Time", "Realtime", "DateTime", "Datetime"))
-    if date_col is not None:
-        times = pd.to_datetime(output[date_col], errors="coerce")
-        date_order_ok = _datetime_series_non_decreasing(times)
-        metadata["absolute_time_monotonic"] = date_order_ok
-        if not date_order_ok:
-            warnings.append("NEWARE record Date values are not monotonic after record ordering.")
-
-        total_time_col = _first_existing(
-            output.columns,
-            ("Total Time", "Total Time(s)", "TotalTime(s)", "Test Time", "Test Time(s)"),
-        )
-        if total_time_col is not None:
-            total_times = [_duration_to_seconds(value) for value in output[total_time_col].to_list()]
-            valid_total_times = [value for value in total_times if value is not None]
-            total_time_strict = bool(valid_total_times and all(b > a for a, b in pairwise(valid_total_times)))
-            metadata["total_time_strictly_increasing"] = total_time_strict
-            if not total_time_strict:
-                valid_dates = times.dropna()
-                if len(valid_dates) == len(times) and _datetime_series_non_decreasing(times):
-                    derived, adjusted = _strict_elapsed_seconds_from_datetimes(times, pd)
-                    output["BDS test_time_s"] = derived
-                    metadata["test_time_source"] = date_col
-                    metadata["test_time_duplicate_timestamps_adjusted"] = adjusted
-                    warnings.append(
-                        f"NEWARE {total_time_col} was not strictly increasing; "
-                        f"derived BDS test_time_s from {date_col}."
-                    )
-
     return output, metadata, warnings
+
+
+def _matched_step_durations(records: Any, steps: Any | None, record_id: str | None) -> list[dict[str, Any]]:
+    if steps is None or "__bds_step_row" not in records:
+        return []
+    column = _first_existing(steps.columns, ("Step Time", "Time", "Step Time(s)", "Step Time(h:min:s.ms)"))
+    if column is None:
+        return []
+    result = []
+    for row, group in records.groupby("__bds_step_row", sort=False):
+        duration = _duration_to_seconds(steps[column].iloc[int(row)])
+        if duration is not None and isfinite(duration) and duration >= 0:
+            item = {
+                "first_row": int(group.index[0]),
+                "last_row": int(group.index[-1]),
+                "duration_s": duration,
+            }
+            if record_id is not None:
+                for key, idx in (("first_record", 0), ("last_record", -1)):
+                    raw_id = group[record_id].iloc[idx]
+                    try:
+                        number = float(raw_id)
+                    except (ValueError, TypeError):
+                        continue
+                    if number.is_integer():
+                        item[key] = int(number)
+            result.append(item)
+    return result
+
+
+def _clock_tick(seconds: Any, raw: Any = None) -> float:
+    if raw is not None:
+        # A field may explicitly encode milliseconds even if this particular run falls on whole seconds.
+        fractions = raw.astype(str).str.extract(r":\d{2}\.(\d+)$", expand=False).dropna()
+        if not fractions.empty:
+            return 10.0 ** -int(fractions.str.len().max())
+    # The finest fractional digit present bounds the encoded precision. Integer seconds can be rounded.
+    valid = seconds.dropna()
+    for digits in range(7):
+        if ((valid - valid.round(digits)).abs() < 1e-8).all():
+            return 10.0**-digits
+    return 1e-9
+
+
+def _record_span(frame: Any, first: int, last: int, record_id: str | None) -> dict[str, Any]:
+    span = {"first_row": int(frame.index[first]), "last_row": int(frame.index[last])}
+    if record_id is not None:
+        return {
+            **span,
+            "first_record": str(frame[record_id].iloc[first]),
+            "last_record": str(frame[record_id].iloc[last]),
+        }
+    return span
+
+
+def _set_record_clock(
+    frame: Any,
+    durations: list[dict[str, Any]],
+    pd: Any,
+    metadata: dict[str, Any],
+    warnings: list[str],
+) -> tuple[list[float], float]:
+    elapsed_col = _first_existing(frame.columns, NewareAdapter.column_aliases["test_time_s"][1:])
+    step_col = _first_existing(frame.columns, NewareAdapter.column_aliases["step_time_s"])
+    date_col = _first_existing(frame.columns, NewareAdapter.column_aliases["date_time"])
+
+    def duration_clock(column: str | None) -> RecordClock | None:
+        if column is None:
+            return None
+        seconds = pd.to_numeric(frame[column].map(_duration_to_seconds), errors="coerce").astype(float)
+        return RecordClock(column, seconds, _clock_tick(seconds, frame[column]))
+
+    elapsed, step = duration_clock(elapsed_col), duration_clock(step_col)
+    wall = None
+    if date_col is not None:
+        dates = pd.to_datetime(frame[date_col], errors="coerce", format="mixed")
+        metadata["absolute_time_monotonic"] = _datetime_series_non_decreasing(dates)
+        seconds = (dates - dates.iloc[0]).dt.total_seconds()
+        wall = RecordClock(date_col, seconds, _clock_tick(seconds, frame[date_col]))
+    boundaries = pd.Series(False, index=frame.index)
+    for aliases in (
+        ("__bds_step_row",),
+        ("Cycle Index", "Cycle ID", "Cycle"),
+        ("Step Index", "Step ID", "Step"),
+        ("Step Number",),
+        ("Step Type", "Status"),
+    ):
+        name = _first_existing(frame.columns, aliases)
+        if name:
+            identity = frame[name]
+            boundaries |= identity.notna() & identity.shift().notna() & identity.ne(identity.shift())
+    boundaries.iloc[0] = True
+    runs = boundaries.cumsum()
+    by_run = {int(runs.iloc[item["first_row"]]): item["duration_s"] for item in durations}
+    selected, clock_warnings, details = reconcile_record_clocks(elapsed, wall, step, boundaries, by_run)
+    warnings.extend(clock_warnings)
+    metadata["neware_clock_checks"] = details
+    if elapsed:
+        metadata["total_time_strictly_increasing"] = bool(
+            elapsed.seconds.notna().all() and (elapsed.seconds.diff().iloc[1:] > 0).all()
+        )
+    tied = selected.seconds.diff().eq(0)
+    if tied.any():
+        frame[SOURCE_TIME_TIE] = tied
+        for source, label in (
+            (elapsed_col, "Source Elapsed Time"),
+            (step_col, "Source Step Time"),
+            (date_col, "Source Wall Time"),
+        ):
+            if source is not None:
+                frame[label] = frame[source]
+        within = int((tied & ~boundaries).sum())
+        record_id = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
+        metadata["neware_timestamp_ties"] = {
+            "within_step": within,
+            "at_step_boundary": int(tied.sum()) - within,
+            "clock_resolution_s": selected.tick,
+            "row_flag": SOURCE_TIME_TIE,
+            "record_column": record_id,
+            "pairs": [
+                {
+                    **_record_span(frame, i - 1, i, record_id),
+                    "at_step_boundary": bool(boundaries.iloc[i]),
+                    "elapsed_s": float(selected.seconds.iloc[i]),
+                }
+                for i in range(1, len(tied))
+                if tied.iloc[i]
+            ],
+        }
+        warnings.append(
+            f"NEWARE {selected.name}: retained {int(tied.sum())} equal source timestamps in record order."
+        )
+    metadata.update(test_time_source=selected.name, test_time_duplicate_timestamps_adjusted=False)
+    physical = selected.seconds.tolist()
+    if selected is not elapsed:
+        frame["BDS test_time_s"] = physical
+    return physical, selected.tick
 
 
 def _append_record_context_from_summaries(
@@ -1267,8 +1421,9 @@ def _append_record_context_from_summaries(
     output = frame
     if step_frame is not None:
         metadata["step_rows"] = len(step_frame)
-        output, joined = _append_step_context(output, step_frame, pd)
+        output, joined, how = _append_step_context(output, step_frame, pd)
         metadata["step_context_joined"] = joined
+        metadata["step_context_alignment"] = how
     if cycle_frame is not None:
         metadata["cycle_rows"] = len(cycle_frame)
         output, joined = _append_cycle_context(output, cycle_frame, pd)
@@ -1276,21 +1431,30 @@ def _append_record_context_from_summaries(
     return output, metadata
 
 
-def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, bool]:
+def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, bool, str | None]:
+    """The step sheet's cycle, step index, step number and step type on each record row, and how the rows were
+    matched: "order" (_step_context_by_order), "date" (_step_context_by_date), or "refused" when neither gives a
+    join whose step types agree with the record sheet's (the rows then carry no step context)."""
     date_col = _first_existing(frame.columns, ("Date", "Absolute Time", "Realtime", "DateTime", "Datetime"))
-    start_col = _first_existing(step_frame.columns, ("Oneset Date", "Onset Date", "Start Date", "Start Time"))
-    end_col = _first_existing(step_frame.columns, ("End Date", "End Time"))
-    if date_col is None or start_col is None or end_col is None:
-        return frame, False
+    start_col = _first_existing(
+        step_frame.columns, ("Oneset Date", "Onset Date", "Start Date", "Start Time", "Absolute start time")
+    )
+    end_col = _first_existing(step_frame.columns, ("End Date", "End Time", "Absolute end time"))
 
     cycle_col = _first_existing(step_frame.columns, ("Cycle Index", "Cycle", "Cycle ID"))
     step_col = _first_existing(step_frame.columns, ("Step Index", "Step", "Step ID"))
     step_number_col = _first_existing(step_frame.columns, ("Step Number", "Step No.", "StepNo"))
     step_type_col = _first_existing(step_frame.columns, ("Step Type", "Status"))
 
+    if step_frame.empty:
+        return frame, False, "refused"
     steps = step_frame.copy()
-    steps["__bds_start"] = pd.to_datetime(steps[start_col], errors="coerce")
-    steps["__bds_end"] = pd.to_datetime(steps[end_col], errors="coerce")
+    steps["__bds_start"] = (
+        pd.to_datetime(steps[start_col], errors="coerce", format="mixed") if start_col else pd.NaT
+    )
+    steps["__bds_end"] = (
+        pd.to_datetime(steps[end_col], errors="coerce", format="mixed") if end_col else pd.NaT
+    )
     keep = ["__bds_start", "__bds_end"]
     if cycle_col is not None:
         steps["__bds_cycle"] = pd.to_numeric(steps[cycle_col], errors="coerce")
@@ -1304,38 +1468,56 @@ def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, boo
     if step_type_col is not None:
         steps["NEWARE Step Type"] = steps[step_type_col]
         keep.append("NEWARE Step Type")
-    steps = steps[keep].dropna(subset=["__bds_start"]).sort_values("__bds_start")
-    if steps.empty:
-        return frame, False
-
+    steps["__bds_step_row"] = range(len(steps))
+    steps = steps[[*keep, "__bds_step_row"]].reset_index(drop=True)
+    if "__bds_step_number" in steps.columns:
+        numbers = steps["__bds_step_number"]
+        if numbers.notna().all():
+            # Some instruments restart the counter in each cycle.
+            if numbers.is_unique or "__bds_cycle" not in steps:
+                groups = [numbers]
+            else:
+                groups = [g for _, g in numbers.groupby(steps["__bds_cycle"], sort=False)]
+            if any(not g.is_monotonic_increasing for g in groups):
+                return frame, False, "refused"
     records = frame.copy()
     records["__bds_pos"] = range(len(records))
-    records["__bds_date"] = pd.to_datetime(records[date_col], errors="coerce")
-    valid_records = records[["__bds_pos", "__bds_date"]].dropna(subset=["__bds_date"])
-    if valid_records.empty:
-        return frame, False
-    valid_records = valid_records.sort_values("__bds_date")
-    merged = pd.merge_asof(
-        valid_records,
-        steps,
-        left_on="__bds_date",
-        right_on="__bds_start",
-        direction="backward",
-    )
-    in_interval = merged["__bds_end"].isna() | (merged["__bds_date"] <= merged["__bds_end"])
-    context_cols = [column for column in merged.columns if column not in {"__bds_pos", "__bds_date"}]
-    merged.loc[~in_interval, context_cols] = None
-
-    context = merged.set_index("__bds_pos")
-    output = records.drop(columns=["__bds_date"])
-    if "Cycle Index" not in output.columns and "__bds_cycle" in context.columns:
+    how = "order"
+    context = _step_context_by_order(records, steps, pd)
+    if context is None:
+        how = "date"
+        context = _step_context_by_date(records, date_col, steps, pd)
+    if context is None:
+        return frame, False, "refused"
+    for aliases, key in (
+        (("Cycle Index", "Cycle ID", "Cycle"), "__bds_cycle"),
+        (("Step Index", "Step ID", "Step"), "__bds_step"),
+        (("Step Number", "Step No.", "StepNo"), "__bds_step_number"),
+    ):
+        own = _first_existing(records.columns, aliases)
+        if own and key in context:
+            values = pd.to_numeric(records[own], errors="coerce")
+            other = context[key].reset_index(drop=True)
+            if (values.notna() & other.notna() & (values != other)).any():
+                return frame, False, "refused"
+    records["__bds_step_row"] = context["__bds_step_row"].to_numpy()
+    output = records
+    if (
+        cycle_col is not None
+        and _first_existing(output.columns, ("Cycle Index", "Cycle ID", "Cycle")) is None
+        and "__bds_cycle" in context.columns
+    ):
         output = output.merge(
             context["__bds_cycle"].rename("Cycle Index"),
             left_on="__bds_pos",
             right_index=True,
             how="left",
         )
-    if "Step Index" not in output.columns and "__bds_step" in context.columns:
+    if (
+        step_col is not None
+        and _first_existing(output.columns, ("Step Index", "Step ID", "Step")) is None
+        and "__bds_step" in context.columns
+    ):
         output = output.merge(
             context["__bds_step"].rename("Step Index"),
             left_on="__bds_pos",
@@ -1358,7 +1540,95 @@ def _append_step_context(frame: Any, step_frame: Any, pd: Any) -> tuple[Any, boo
             right_index=True,
             how="left",
         )
-    return output.drop(columns=["__bds_pos"]), True
+    return output.drop(columns=["__bds_pos"]), True, how
+
+
+def _type_key(value: Any) -> str:
+    """A step type compared without case, spaces or separators (CC DChg, CC_DChg)."""
+    return re.sub(r"[^a-z0-9]+", "", str(value).lower())
+
+
+def _step_context_by_order(records: Any, steps: Any, pd: Any) -> Any | None:
+    """Each record row's step, matched by order: a run of records starts at the first row, wherever the record's step
+    type changes, and wherever its time in step goes back. When the runs and the step rows (in worksheet order)
+    are as many and have the same types, the k-th run is the k-th step. This uses no clock, so a step sheet whose
+    dates are offset from the record sheet's (another time zone, daylight saving) still joins. None when the record
+    sheet has no step type or time in step, or when the runs do not match the step rows."""
+    type_col = _first_existing(records.columns, ("Step Type", "Status"))
+    time_col = _first_existing(records.columns, ("Time", "Step Time", "Step Time(h:min:s.ms)"))
+    if type_col is None or time_col is None or "NEWARE Step Type" not in steps.columns:
+        return None
+    seconds = pd.to_numeric(records[time_col].map(_duration_to_seconds), errors="coerce")
+    if seconds.isna().any():
+        return None
+    types = records[type_col].map(_type_key)
+    starts = (types != types.shift()) | (seconds < seconds.shift())
+    for aliases in (("Cycle Index", "Cycle ID", "Cycle"), ("Step Index", "Step ID", "Step")):
+        identity = _first_existing(records.columns, aliases)
+        if identity is not None:
+            values = records[identity]
+            starts |= values.notna() & values.shift().notna() & values.ne(values.shift())
+    starts.iloc[0] = True
+    run = starts.cumsum() - 1
+    run_types = types[starts.to_numpy()].tolist()
+    if run_types != steps["NEWARE Step Type"].map(_type_key).tolist():
+        return None
+    if (steps["__bds_start"].diff().dropna() < pd.Timedelta(0)).any():
+        # A repeated local hour is usable only if the record clock also rolls back at the same step.
+        date_col = _first_existing(records.columns, ("Date", "Absolute Time", "Realtime", "DateTime"))
+        if date_col is None:
+            return None
+        dates = pd.to_datetime(records.loc[starts, date_col], errors="coerce", format="mixed")
+        if (
+            dates.isna().any()
+            or (dates.diff() < pd.Timedelta(0)).tolist()
+            != (steps["__bds_start"].diff() < pd.Timedelta(0)).tolist()
+        ):
+            return None
+    context = steps.iloc[run.to_numpy()].reset_index(drop=True)
+    context.index = records["__bds_pos"].to_numpy()
+    context.index.name = "__bds_pos"
+    return context
+
+
+def _step_context_by_date(records: Any, date_col: str | None, steps: Any, pd: Any) -> Any | None:
+    """Each record row's step by wall clock: the step whose onset is the last before the record's date, within the
+    step's end. Refused (None) when the record sheet's own step type disagrees with the step it is joined to: the
+    sheets' clocks then differ, and a join would give each row another step's numbers."""
+    if date_col is None or steps[["__bds_start", "__bds_end"]].isna().any().any():
+        return None
+    starts, ends = steps["__bds_start"], steps["__bds_end"]
+    if not starts.is_monotonic_increasing or (ends < starts).any() or (starts < ends.shift()).any():
+        return None
+    dated = records.assign(__bds_date=pd.to_datetime(records[date_col], errors="coerce", format="mixed"))
+    if dated["__bds_date"].isna().any() or not dated["__bds_date"].is_monotonic_increasing:
+        return None
+    # With inclusive intervals a sample at a shared endpoint has two possible owners.
+    if dated["__bds_date"].isin(starts[starts == ends.shift()]).any():
+        return None
+    merged = pd.merge_asof(
+        dated[["__bds_pos", "__bds_date"]],
+        steps,
+        left_on="__bds_date",
+        right_on="__bds_start",
+        direction="backward",
+    )
+    context = merged.set_index("__bds_pos")
+    positions = context["__bds_step_row"]
+    if (
+        positions.isna().any()
+        or not positions.is_monotonic_increasing
+        or positions.nunique() != len(steps)
+        or (context["__bds_date"] > context["__bds_end"]).any()
+    ):
+        return None
+    type_col = _first_existing(records.columns, ("Step Type", "Status"))
+    if type_col is not None and "NEWARE Step Type" in context.columns:
+        joined = context["NEWARE Step Type"].dropna()
+        own = records.set_index("__bds_pos")[type_col].reindex(joined.index)
+        if (own.map(_type_key) != joined.map(_type_key)).any():
+            return None
+    return context
 
 
 def _append_cycle_context(frame: Any, cycle_frame: Any, pd: Any) -> tuple[Any, bool]:
@@ -1596,27 +1866,6 @@ def _datetime_series_non_decreasing(series: Any) -> bool:
     if len(valid) <= 1:
         return True
     return bool((valid.diff().dropna().dt.total_seconds() >= 0).all())
-
-
-def _strict_elapsed_seconds_from_datetimes(series: Any, pd: Any) -> tuple[list[float | None], bool]:
-    valid = series.dropna()
-    if valid.empty:
-        return [None for _value in series], False
-    start = valid.iloc[0]
-    elapsed: list[float | None] = []
-    previous = float("-inf")
-    adjusted = False
-    for value in series:
-        if pd.isna(value):
-            elapsed.append(None)
-            continue
-        seconds = (value - start).total_seconds()
-        if seconds <= previous:
-            seconds = previous + 1e-6
-            adjusted = True
-        elapsed.append(seconds)
-        previous = seconds
-    return elapsed, adjusted
 
 
 def _classify_neware_status(value: Any) -> str | None:

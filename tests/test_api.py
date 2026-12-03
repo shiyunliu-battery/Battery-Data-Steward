@@ -342,7 +342,7 @@ def test_neware_record_workbook_merges_continuations_and_step_cycle_context(tmp_
                 "Total Time": ["00:00:02", "00:00:03"],
                 "Current(A)": [0.5, 0.6],
                 "Voltage(V)": [1.75, 1.70],
-                "Capacity(Ah)": [0.01, 0.02],
+                "Capacity(Ah)": [0.01, 0.01 + 0.55 / 3600],
                 "Energy(Wh)": [0.0175, 0.034],
                 "Date": ["2025-08-06 09:59:25", "2025-08-06 09:59:26"],
                 "Power(W)": [0.875, 1.02],
@@ -364,7 +364,7 @@ def test_neware_record_workbook_merges_continuations_and_step_cycle_context(tmp_
     assert df["step_index"].to_list() == [1, 1, 2, 2]
     assert df.columns[:5] == ["test_time_s", "date_time", "unix_time_s", "voltage_v", "current_a"]
     assert df["current_a"].to_list() == [0.0, 0.0, -0.5, -0.6]
-    assert df["discharge_capacity_ah"].to_list()[-2:] == [0.01, 0.02]
+    assert df["discharge_capacity_ah"].to_list()[-2:] == pytest.approx([0.01, 0.01 + 0.55 / 3600])
     assert "step_time_s" in df.columns
     assert "NEWARE Step Type" in df.columns
     assert "NEWARE Cycle Chg. Cap. / Ah" not in df.columns
@@ -384,6 +384,9 @@ def test_neware_record_workbook_merges_continuations_and_step_cycle_context(tmp_
     assert reports[0].rows == 4
     assert (out_dir / "900-1C.bds.csv").exists()
     assert (out_dir / "neware-group-manifest.json").exists()
+    sidecar = out_dir / "900-1C.bds.csv.conversion-report.json"
+    report_json = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert report_json["metadata"]["step_capacity_check"]["record_column"] == "DataPoint"
     exported = pl.read_csv(out_dir / "900-1C.bds.csv")
     assert exported.columns[:6] == [
         "Record Index",
@@ -793,3 +796,158 @@ def test_short_import_alias_matches_public_api():
     assert short_bds.__version__ == __version__
     assert short_bds.read is bds.read
     assert short_bds.convert is bds.convert
+
+
+def _neware_workbook(
+    path,
+    *,
+    step_dates,
+    record_types,
+    step_numbers=(1, 2, 3, 4),
+    step_types=("CC Chg", "Rest", "CC Chg", "Rest"),
+    total_times=None,
+    dates=None,
+):
+    """A NEWARE record workbook: a CC charge, a rest and a repeat of both, in the step sheet with ``step_dates``
+    (onset, end) and in the record sheet with ``record_types`` (and, when given, its ``total_times`` and
+    ``dates``)."""
+    pd = pytest.importorskip("pandas")
+    with pd.ExcelWriter(path) as writer:
+        pd.DataFrame([["device", 31, 2, 2]]).to_excel(writer, sheet_name="unit", index=False, header=False)
+        pd.DataFrame(
+            {
+                "Cycle Index": [1, 1, 2, 2],
+                "Step Index": [1, 2, 1, 2],
+                "Step Number": list(step_numbers),
+                "Step Type": list(step_types),
+                "Step Time": ["00:00:02"] * 4,
+                "Oneset Date": [start for start, _ in step_dates],
+                "End Date": [end for _, end in step_dates],
+            }
+        ).to_excel(writer, sheet_name="step", index=False)
+        pd.DataFrame(
+            {
+                "DataPoint": list(range(1, 9)),
+                "Step Type": record_types,
+                "Time": ["00:00:00", "00:00:01"] * 4,
+                "Total Time": list(total_times or [f"00:00:0{i}" for i in range(8)]),
+                "Current(A)": [1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
+                "Voltage(V)": [3.6, 3.7, 3.65, 3.64, 3.7, 3.8, 3.75, 3.74],
+                "Energy(Wh)": [0.0, 0.004, 0.0, 0.0, 0.0, 0.004, 0.0, 0.0],
+                "Date": list(dates or [f"2025-08-06 09:00:0{i}" for i in range(8)]),
+                "Power(W)": [3.6, 3.7, 0.0, 0.0, 3.7, 3.8, 0.0, 0.0],
+            }
+        ).to_excel(writer, sheet_name="record", index=False)
+
+
+# the step sheet's clock an hour ahead of the record sheet's (another time zone, or daylight saving)
+SHIFTED = [(f"2025-08-06 10:00:0{2 * i}", f"2025-08-06 10:00:0{2 * i + 1}") for i in range(4)]
+
+
+def test_neware_steps_are_matched_by_order_when_the_sheets_clocks_differ(tmp_path):
+    raw = tmp_path / "shifted.xlsx"
+    _neware_workbook(raw, step_dates=SHIFTED, record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2)
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_context_joined"] is True
+    assert report.metadata["step_context_alignment"] == "order"
+    assert df["step_index"].to_list() == [1, 1, 2, 2, 1, 1, 2, 2]
+    assert df["cycle_index"].to_list() == [1, 1, 1, 1, 2, 2, 2, 2]
+
+
+@pytest.mark.parametrize(
+    "step_dates",
+    [
+        SHIFTED,  # the clocks an hour apart
+        [
+            (f"2025-08-06 09:00:0{2 * i + 1}", f"2025-08-06 09:00:0{2 * i + 2}") for i in range(4)
+        ],  # a second apart
+    ],
+)
+def test_a_neware_step_sheet_that_matches_neither_by_order_nor_by_clock_is_not_joined(tmp_path, step_dates):
+    raw = tmp_path / "mismatched.xlsx"
+    # one record run more than the step sheet has (a rest split in two)
+    _neware_workbook(
+        raw,
+        step_dates=step_dates,
+        record_types=["CC Chg", "CC Chg", "Rest", "Rest", "CC Chg", "Rest", "Rest", "Rest"],
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_context_joined"] is False
+    assert report.metadata["step_context_alignment"] == "refused"
+    assert any("step sheet not joined" in warning for warning in report.warnings)
+    assert "step_index" not in df.columns or df["step_index"].null_count() == df.height
+
+
+# the step sheet's clock the same as the record sheet's, one step every two seconds
+ALIGNED = [(f"2025-08-06 09:00:0{2 * i}", f"2025-08-06 09:00:0{2 * i + 1}") for i in range(4)]
+
+
+def test_neware_elapsed_time_that_repeats_at_a_step_boundary_keeps_its_resolution(tmp_path):
+    # Ten samples a second during a pulse: the elapsed time has 0.1 s, the Date column whole seconds, and the
+    # elapsed time repeats where a step ends and the next begins. The Date column would put up to ten samples on one
+    # second (then 1 microsecond apart); the elapsed time keeps them 0.1 s apart.
+    raw = tmp_path / "ties.xlsx"
+    total = [
+        "00:00:00.000",
+        "00:00:01.000",
+        "00:00:01.000",
+        "00:00:01.100",
+        "00:00:01.200",
+        "00:00:02.000",
+        "00:00:02.000",
+        "00:00:02.100",
+    ]
+    dates = [f"2025-08-06 09:00:0{s}" for s in (0, 1, 1, 1, 1, 2, 2, 2)]
+    _neware_workbook(
+        raw,
+        step_dates=ALIGNED,
+        record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2,
+        total_times=total,
+        dates=dates,
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["test_time_source"] == "Total Time"
+    assert df["test_time_s"].to_list() == pytest.approx([0.0, 1.0, 1.0, 1.1, 1.2, 2.0, 2.0, 2.1], abs=1e-9)
+    assert df["Source Time Tie"].to_list() == [False, False, True, False, False, False, True, False]
+    assert report.metadata["neware_timestamp_ties"]["at_step_boundary"] == 2
+
+
+def test_neware_elapsed_time_that_goes_back_gives_way_to_the_date_column(tmp_path):
+    raw = tmp_path / "restart.xlsx"
+    total = ["00:00:00", "00:00:01", "00:00:02", "00:00:03", "00:00:00", "00:00:01", "00:00:02", "00:00:03"]
+    _neware_workbook(
+        raw, step_dates=ALIGNED, record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2, total_times=total
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["test_time_source"] == "Date"
+    assert df["test_time_s"].to_list() == pytest.approx([float(i) for i in range(8)])
+
+
+def test_neware_steps_numbered_again_in_each_cycle_keep_the_order_they_ran_in(tmp_path):
+    raw = tmp_path / "restarting.xlsx"
+    # Four charges in worksheet order, numbered 1, 2 in each cycle.
+    _neware_workbook(
+        raw,
+        step_dates=ALIGNED,
+        record_types=["CC Chg"] * 8,
+        step_numbers=(1, 2, 1, 2),
+        step_types=["CC Chg"] * 4,
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_context_alignment"] == "order"
+    assert df["cycle_index"].to_list() == [1, 1, 1, 1, 2, 2, 2, 2]
+    assert df["step_index"].to_list() == [1, 1, 2, 2, 1, 1, 2, 2]
+
+
+def test_neware_step_numbers_that_contradict_the_onsets_are_not_used_to_order_the_steps(tmp_path):
+    raw = tmp_path / "contradicting.xlsx"
+    # Unique step numbers contradict both worksheet order and onsets. A date join cannot resolve this.
+    _neware_workbook(
+        raw,
+        step_dates=ALIGNED,
+        record_types=["CC Chg", "CC Chg", "Rest", "Rest"] * 2,
+        step_numbers=(1, 3, 2, 4),
+    )
+    df, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_context_alignment"] == "refused"
+    assert "cycle_index" not in df.columns or df["cycle_index"].null_count() == df.height
