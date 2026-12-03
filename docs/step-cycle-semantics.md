@@ -51,3 +51,41 @@ An undirected source accumulator is preserved separately. Recognizable state
 labels determine directional capacity/energy; a BioLogic `Ns changes` flag is
 never treated as a cycle identifier. Unknown state labels no longer infer
 charge/discharge from the first character.
+
+## NEWARE record workbooks
+
+The reader checks the whole-test elapsed clock, wall clock, and time in step
+before assigning elapsed seconds. Each candidate must cover every sample.
+Duplicate times are admissible only at an independently identified step
+boundary. The reader compares the clocks' intervals at their encoded precision
+and reports conflicting clocks and its choice. A complete step summary can
+supply active duration across successive steps when a global clock corroborates
+the intervals between them. An unresolved clock conflict stops the read.
+
+For a verified simultaneous boundary pair, the exported samples are separated
+by up to one microsecond to retain strict ordering. The charge check uses the
+original physical timestamps. Read `neware_clock_checks`, `test_time_source`
+and `test_time_duplicate_timestamps_adjusted` in the conversion report.
+
+The step summary's worksheet order defines its sequence. The reader checks
+the recorded step types, clock resets and available cycle and step identifiers.
+Local wall time can repeat during a clock rollback. An interval-based date
+join requires all records, all steps, and unique assignments in sequence.
+A refused join leaves the record sheet's original identifiers intact and
+reports `step_context_alignment: refused`.
+
+For a verified join, `neware_step_durations` gives the instrument duration in
+seconds (`duration_s`) and the inclusive zero-based endpoints (`first_row`,
+`last_row`) in instrument record order. The report includes the original
+record count and, when available, the source ID column and endpoint IDs.
+Recheck these endpoints when working with resampled data.
+
+For each identifiable occurrence, `step_capacity_check` compares the
+trapezoidal integral of measured current to the change in the instrument
+capacity counter over the same samples. A step-sheet total is compared when
+the record covers both endpoints. Units, current direction, endpoint
+variation, clock precision and declared numeric rounding enter the
+comparison. Each comparison reports integrated and instrument Ah and its
+tolerance. A discrepancy beyond this tolerance stops the read. Missing
+counters, mixed current signs, insufficient coverage or an unverified step
+assignment are reported as partial or unassessable where applicable.

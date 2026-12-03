@@ -342,7 +342,7 @@ def test_neware_record_workbook_merges_continuations_and_step_cycle_context(tmp_
                 "Total Time": ["00:00:02", "00:00:03"],
                 "Current(A)": [0.5, 0.6],
                 "Voltage(V)": [1.75, 1.70],
-                "Capacity(Ah)": [0.01, 0.02],
+                "Capacity(Ah)": [0.01, 0.01 + 0.55 / 3600],
                 "Energy(Wh)": [0.0175, 0.034],
                 "Date": ["2025-08-06 09:59:25", "2025-08-06 09:59:26"],
                 "Power(W)": [0.875, 1.02],
@@ -364,7 +364,7 @@ def test_neware_record_workbook_merges_continuations_and_step_cycle_context(tmp_
     assert df["step_index"].to_list() == [1, 1, 2, 2]
     assert df.columns[:5] == ["test_time_s", "date_time", "unix_time_s", "voltage_v", "current_a"]
     assert df["current_a"].to_list() == [0.0, 0.0, -0.5, -0.6]
-    assert df["discharge_capacity_ah"].to_list()[-2:] == [0.01, 0.02]
+    assert df["discharge_capacity_ah"].to_list()[-2:] == pytest.approx([0.01, 0.01 + 0.55 / 3600])
     assert "step_time_s" in df.columns
     assert "NEWARE Step Type" in df.columns
     assert "NEWARE Cycle Chg. Cap. / Ah" not in df.columns
@@ -830,7 +830,6 @@ def _neware_workbook(
                 "Total Time": list(total_times or [f"00:00:0{i}" for i in range(8)]),
                 "Current(A)": [1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
                 "Voltage(V)": [3.6, 3.7, 3.65, 3.64, 3.7, 3.8, 3.75, 3.74],
-                "Capacity(Ah)": [0.0, 0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0],
                 "Energy(Wh)": [0.0, 0.004, 0.0, 0.0, 0.0, 0.004, 0.0, 0.0],
                 "Date": list(dates or [f"2025-08-06 09:00:0{i}" for i in range(8)]),
                 "Power(W)": [3.6, 3.7, 0.0, 0.0, 3.7, 3.8, 0.0, 0.0],
@@ -923,7 +922,7 @@ def test_neware_elapsed_time_that_goes_back_gives_way_to_the_date_column(tmp_pat
 
 def test_neware_steps_numbered_again_in_each_cycle_keep_the_order_they_ran_in(tmp_path):
     raw = tmp_path / "restarting.xlsx"
-    # four charges in a row, numbered 1, 2 in each cycle: the order is the sheet's onsets, not the step numbers
+    # Four charges in worksheet order, numbered 1, 2 in each cycle.
     _neware_workbook(
         raw,
         step_dates=ALIGNED,
@@ -939,7 +938,7 @@ def test_neware_steps_numbered_again_in_each_cycle_keep_the_order_they_ran_in(tm
 
 def test_neware_step_numbers_that_contradict_the_onsets_are_not_used_to_order_the_steps(tmp_path):
     raw = tmp_path / "contradicting.xlsx"
-    # unique step numbers in another order than the onsets: by order is ambiguous, so the clock join decides
+    # Unique step numbers contradict both worksheet order and onsets. A date join cannot resolve this.
     _neware_workbook(
         raw,
         step_dates=ALIGNED,
@@ -947,5 +946,5 @@ def test_neware_step_numbers_that_contradict_the_onsets_are_not_used_to_order_th
         step_numbers=(1, 3, 2, 4),
     )
     df, report = bds.read_with_report(raw, cycler="neware")
-    assert report.metadata["step_context_alignment"] == "date"
-    assert df["cycle_index"].to_list() == [1, 1, 1, 1, 2, 2, 2, 2]
+    assert report.metadata["step_context_alignment"] == "refused"
+    assert "cycle_index" not in df.columns or df["cycle_index"].null_count() == df.height

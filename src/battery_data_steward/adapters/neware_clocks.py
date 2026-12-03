@@ -1,0 +1,158 @@
+"""Reconcile NEWARE elapsed, wall and step clocks in instrument record order."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from typing import Any
+
+from ..exceptions import UnsupportedFormatError
+
+
+@dataclass
+class RecordClock:
+    name: str
+    seconds: Any
+    tick: float
+    problem: str | None = None
+
+
+def _check(clock: RecordClock, boundaries: Any) -> None:
+    values = clock.seconds
+    if not values.map(isfinite).all():
+        clock.problem = "missing or non-finite timestamp"
+        return
+    delta = values.diff()
+    if (delta < 0).any():
+        clock.problem = "backward timestamp"
+    elif ((delta == 0) & ~boundaries).any():
+        clock.problem = "duplicate timestamp inside a step"
+
+
+def _agrees(left: RecordClock, right: RecordClock, runs: Any = None) -> bool:
+    """Two endpoint differences can disagree by the sum of the clocks' reporting quanta."""
+    residual = left.seconds - right.seconds
+    if runs is None:
+        span = residual.max() - residual.min()
+    else:
+        groups = residual.groupby(runs, sort=False)
+        span = (groups.max() - groups.min()).max()
+    return bool(span <= left.tick + right.tick + 1e-8)
+
+
+def reconcile_record_clocks(
+    elapsed: RecordClock | None,
+    wall: RecordClock | None,
+    step: RecordClock | None,
+    boundaries: Any,
+    step_durations: dict[int, float],
+) -> tuple[RecordClock, list[str], dict[str, Any]]:
+    """Select a clock that other usable clocks corroborate, retaining the reason for every exclusion."""
+    runs = boundaries.cumsum()
+    # A per-step clock measures intervals inside a step. Its global origin is unknown after
+    # an unobserved inter-step gap; a complete ordered step sheet gives the active-test timeline.
+    step_global = None
+    if step is not None:
+        if runs.nunique() == 1:
+            step_global = step
+        elif set(step_durations) == set(runs.unique()):
+            offsets: dict[int, float] = {}
+            offset = 0.0
+            for run, group in step.seconds.groupby(runs, sort=False):
+                offsets[int(run)] = offset
+                duration = step_durations[int(run)]
+                if group.max() > duration + step.tick:
+                    break
+                offset += duration
+            else:
+                step_global = RecordClock(step.name, step.seconds + runs.map(offsets), step.tick)
+        local_delta = step.seconds.diff().where(~boundaries)
+        if not step.seconds.map(isfinite).all():
+            step.problem = "missing or non-finite timestamp"
+        elif (local_delta <= 0).any():
+            step.problem = "non-increasing timestamp inside a step"
+        if step_global and not step.problem:
+            _check(step_global, boundaries)
+    direct = [clock for clock in (elapsed, wall) if clock is not None]
+    for clock in direct:
+        _check(clock, boundaries)
+    usable = [clock for clock in direct if clock.problem is None]
+    local = step if step is not None and not step.problem else None
+    if step_global and (step_global.problem or local is None):
+        step_global = None
+
+    names = [clock for clock in (*direct, step) if clock is not None]
+    warnings = [f"NEWARE {clock.name} clock: {clock.problem}." for clock in names if clock.problem]
+    details = {}
+    for clock in names:
+        delta = clock.seconds.diff()
+        if clock is step:
+            delta = delta.where(~boundaries)
+        details[clock.name] = {
+            "tick_s": clock.tick,
+            "missing_rows": int((~clock.seconds.map(isfinite)).sum()),
+            "backward_intervals": int((delta < 0).sum()),
+            "within_step_ties": int(((delta == 0) & ~boundaries).sum()),
+            "problem": clock.problem,
+        }
+    if len(usable) == 2 and _agrees(*usable):
+        selected = usable[0]
+    elif len(usable) == 2:
+        if step_global:
+            matches = [clock for clock in usable if _agrees(clock, step_global)]
+        elif local:
+            matches = [clock for clock in usable if _agrees(clock, local, runs)]
+        else:
+            matches = []
+        if len(matches) != 1:
+            raise UnsupportedFormatError(
+                f"NEWARE record clocks {usable[0].name} and {usable[1].name} disagree; "
+                "step time does not resolve the discrepancy."
+            )
+        selected = matches[0]
+    elif usable:
+        selected = usable[0]
+        if local and not _agrees(selected, local, runs):
+            raise UnsupportedFormatError(
+                f"NEWARE clocks {selected.name} and {local.name} disagree within a step."
+            )
+    elif step_global:
+        if runs.nunique() > 1 and not any(
+            clock.seconds.map(isfinite).all() and _agrees(step_global, clock) for clock in direct
+        ):
+            raise UnsupportedFormatError(
+                "NEWARE step clock gives active duration but no global clock confirms the inter-step intervals."
+            )
+        selected = step_global
+    else:
+        raise UnsupportedFormatError("No usable NEWARE record clock. " + " ".join(warnings))
+    for other in direct:
+        if other is not selected and other.seconds.map(isfinite).all() and not _agrees(selected, other):
+            warnings.append(
+                f"NEWARE {selected.name} and {other.name} clocks disagree; using {selected.name}."
+            )
+    if local and not _agrees(selected, local, runs):
+        warnings.append(f"NEWARE step clock and corroborated record clocks disagree; using {selected.name}.")
+    return selected, warnings, details
+
+
+def separate_boundary_ties(seconds: list[float]) -> list[float]:
+    """Separate verified simultaneous boundary samples without moving the next distinct timestamp."""
+    result = list(seconds)
+    start = 0
+    while start < len(seconds):
+        stop = start + 1
+        while stop < len(seconds) and seconds[stop] == seconds[start]:
+            stop += 1
+        if stop > start + 1:
+            shift = 1e-6
+            if stop < len(seconds):
+                shift = min(shift, (seconds[stop] - seconds[start]) / (stop - start))
+            for i in range(start + 1, stop):
+                result[i] = seconds[start] + (i - start) * shift
+                if result[i] <= result[i - 1] or (stop < len(seconds) and result[i] >= seconds[stop]):
+                    raise UnsupportedFormatError(
+                        "NEWARE step boundary times cannot be represented distinctly."
+                    )
+        start = stop
+    return result
