@@ -284,7 +284,6 @@ class NewareAdapter(GenericAdapter):
                     pd,
                     selection="explicit-record-sheet",
                     record_paths=record_paths,
-                    strict=bool(options.get("source_strict", True)),
                 )
             if not _is_neware_detail_sheet(requested):
                 return None
@@ -304,7 +303,6 @@ class NewareAdapter(GenericAdapter):
                         if len(record_sheets) == 1
                         else "neware-split-record-sheets",
                         record_paths=record_paths,
-                        strict=bool(options.get("source_strict", True)),
                     )
             selection = "neware-detail-sheet" if len(detail_sheets) == 1 else "neware-split-detail-sheets"
         if not detail_sheets:
@@ -635,7 +633,6 @@ def _read_neware_record_workbook(
     *,
     selection: str,
     record_paths: list[Path] | None = None,
-    strict: bool = True,
 ) -> AdapterResult:
     frames = []
     record_sheet_refs: list[str] = []
@@ -710,7 +707,7 @@ def _read_neware_record_workbook(
         column: min(values.get(column, 0.0) for values in quanta) for column in set().union(*quanta)
     }
     metadata["step_capacity_check"] = check_step_capacity(
-        combined, step_frame, clock, pd, resolution=resolution, strict=strict, warnings=warnings
+        combined, step_frame, clock, pd, resolution=resolution, warnings=warnings
     )
     combined = combined.drop(columns=["__bds_step_row"], errors="ignore")
     metadata.update({"raw_rows": len(combined), "raw_columns": [str(col) for col in combined.columns]})
@@ -1318,6 +1315,17 @@ def _clock_tick(seconds: Any, raw: Any = None) -> float:
     return 1e-9
 
 
+def _record_span(frame: Any, first: int, last: int, record_id: str | None) -> dict[str, Any]:
+    span = {"first_row": int(frame.index[first]), "last_row": int(frame.index[last])}
+    if record_id is not None:
+        return {
+            **span,
+            "first_record": str(frame[record_id].iloc[first]),
+            "last_record": str(frame[record_id].iloc[last]),
+        }
+    return span
+
+
 def _set_record_clock(
     frame: Any,
     durations: list[dict[str, Any]],
@@ -1375,11 +1383,22 @@ def _set_record_clock(
             if source is not None:
                 frame[label] = frame[source]
         within = int((tied & ~boundaries).sum())
+        record_id = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
         metadata["neware_timestamp_ties"] = {
             "within_step": within,
             "at_step_boundary": int(tied.sum()) - within,
             "clock_resolution_s": selected.tick,
             "row_flag": SOURCE_TIME_TIE,
+            "record_column": record_id,
+            "pairs": [
+                {
+                    **_record_span(frame, i - 1, i, record_id),
+                    "at_step_boundary": bool(boundaries.iloc[i]),
+                    "elapsed_s": float(selected.seconds.iloc[i]),
+                }
+                for i in range(1, len(tied))
+                if tied.iloc[i]
+            ],
         }
         warnings.append(
             f"NEWARE {selected.name}: retained {int(tied.sum())} equal source timestamps in record order."

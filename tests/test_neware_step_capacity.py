@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 
 import battery_data_steward as bds
-from battery_data_steward.exceptions import UnsupportedFormatError
 
 
 def _write_step(
@@ -64,7 +65,7 @@ def test_neware_verifies_each_complete_step_in_declared_units(tmp_path, discharg
 
 
 @pytest.mark.parametrize("source", ["record", "step"])
-def test_monotonic_but_wrong_timebase_cannot_pass_independent_capacity(tmp_path, source):
+def test_monotonic_but_wrong_timebase_flags_independent_capacity(tmp_path, source):
     raw = tmp_path / "compressed.xlsx"
     capacity = [round(2 * n / 4 / 3.6, 6) for n in range(8)]
     _write_step(
@@ -73,8 +74,11 @@ def test_monotonic_but_wrong_timebase_cannot_pass_independent_capacity(tmp_path,
         record_mah=capacity if source == "record" else None,
         summary_mah=capacity[-1] if source == "step" else None,
     )
-    with pytest.raises(UnsupportedFormatError, match="capacity mismatch"):
-        bds.read_with_report(raw, cycler="neware")
+    rows, report = bds.read_with_report(raw, cycler="neware")
+    assert rows.height == 8
+    comparison = report.metadata["step_capacity_check"]["steps"][0]["comparisons"][0]
+    assert comparison["source"] == source
+    assert comparison["status"] == "mismatch"
 
 
 def test_missing_instrument_capacity_is_explicitly_unchecked(tmp_path):
@@ -93,8 +97,10 @@ def test_net_discharge_summary_keeps_its_sign_on_charge(tmp_path):
     _, report = bds.read_with_report(raw, cycler="neware")
     assert report.metadata["step_capacity_check"]["status"] == "checked"
     _write_step(raw, summary_column="Net discharge capacity(mAh)", summary_mah=expected)
-    with pytest.raises(UnsupportedFormatError, match="capacity mismatch"):
-        bds.read_with_report(raw, cycler="neware")
+    _, report = bds.read_with_report(raw, cycler="neware")
+    comparison = report.metadata["step_capacity_check"]["steps"][0]["comparisons"][0]
+    assert comparison["status"] == "mismatch"
+    assert comparison["instrument_ah"] == pytest.approx(-expected / 1000)
 
 
 def test_incomplete_step_compares_counter_delta_only(tmp_path):
@@ -112,12 +118,37 @@ def test_incomplete_step_compares_counter_delta_only(tmp_path):
 def test_stored_zero_counter_does_not_imply_one_ah_uncertainty(tmp_path):
     raw = tmp_path / "zero.xlsx"
     _write_step(raw, record_mah=[0.0] * 8)
-    with pytest.raises(UnsupportedFormatError, match="capacity mismatch"):
-        bds.read_with_report(raw, cycler="neware")
+    _, report = bds.read_with_report(raw, cycler="neware")
+    assert report.metadata["step_capacity_check"]["status"] == "mismatch"
 
 
-def test_auto_detection_preserves_a_native_capacity_refusal_in_strict_mode(tmp_path):
+@pytest.mark.parametrize("report_name", [None, "custom.json", "review.html"])
+def test_conversion_writes_machine_readable_capacity_mismatch_by_default(tmp_path, report_name):
     raw = tmp_path / "compressed.xlsx"
     _write_step(raw, elapsed=1.0, record_mah=[2 * n / 4 / 3.6 for n in range(8)])
-    with pytest.raises(UnsupportedFormatError, match="NEWARE capacity mismatch"):
-        bds.read_with_report(raw, strict=True, keep_raw=True, current_sign_check="adjacent")
+    output = tmp_path / "normalized.csv"
+    requested = None if report_name is None else tmp_path / report_name
+    report = bds.convert(raw, output, report_path=requested, metadata={"step_capacity_check": "overwrite"})
+    assert output.exists()
+    assert report.cycler == "neware"
+    expected_json = (
+        requested if report_name == "custom.json" else tmp_path / "normalized.csv.conversion-report.json"
+    )
+    saved = json.loads(expected_json.read_text(encoding="utf-8"))
+    assert saved["metadata"]["report_outputs"]["json"] == str(expected_json)
+    check = saved["metadata"]["step_capacity_check"]
+    assert check["status"] == "mismatch"
+    assert check["record_column"] == "DataPoint"
+    step = check["steps"][0]
+    assert step["status"] == "mismatch"
+    assert (step["first_row"], step["last_row"], step["first_record"], step["last_record"]) == (
+        0,
+        7,
+        "1",
+        "8",
+    )
+    comparison = step["comparisons"][0]
+    assert comparison["difference_ah"] == pytest.approx(
+        comparison["integrated_ah"] - comparison["instrument_ah"]
+    )
+    assert abs(comparison["difference_ah"]) > comparison["tolerance_ah"]

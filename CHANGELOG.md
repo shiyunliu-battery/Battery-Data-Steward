@@ -18,8 +18,9 @@
   Equal source timestamps are preserved in record order and flagged. The report
   compares integrated current over timed intervals with instrument capacity counters
   and can supplement intervals with unresolved timing using same-step counter increments.
-  An unresolved clock conflict stops the read. A capacity mismatch stops strict reads
-  and flags the affected step in lenient reads.
+  An unresolved clock conflict stops the read. Capacity mismatches retain the data
+  and flag the affected step in both modes. NEWARE record-workbook conversions
+  automatically write a JSON report with affected row ranges and clock-tie pairs.
 - NEWARE workbook headers that state their unit twice, as BTS exports write them
   (`Voltage(V)(V)`, `Current(A)(A)`), are read with the unit once. Such files were refused
   before: no voltage or current column was found.

@@ -104,7 +104,18 @@ A whole-step summary total cannot independently validate the supplemented interv
 Missing counters, mixed current signs, inconsistent increments or insufficient
 coverage leave the affected intervals unassessable.
 
-A capacity mismatch beyond tolerance stops strict reads. Lenient reads retain
-the records and flag the affected step as `mismatch`, with the values and
-tolerance in the report. Unresolved clock contradictions stop both modes.
-Automatic format detection preserves a native NEWARE refusal.
+A capacity difference beyond tolerance flags the affected step as `mismatch`
+in both modes. All records remain available. Unresolved clock contradictions
+still stop both modes, including when the input format is detected automatically.
+
+NEWARE record-workbook conversions write a JSON conversion report alongside
+the table by default, for example `output.parquet.conversion-report.json`.
+Downstream software can find mismatches in
+`metadata.step_capacity_check.steps`. Each step includes the first and last
+zero-based source-record positions in acquisition order and, when present,
+the endpoint IDs from `record_column`. Each comparison provides the integrated
+and instrument values, signed difference (integral minus instrument over
+the compared intervals), and tolerance, all in Ah. The actual tied row pairs
+are listed in `metadata.neware_timestamp_ties.pairs`, including whether each
+pair crosses a step boundary. Use record IDs to link these findings to
+exports that have been resampled.

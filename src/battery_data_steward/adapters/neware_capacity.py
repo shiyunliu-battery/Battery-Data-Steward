@@ -7,7 +7,6 @@ import re
 from itertools import pairwise
 from typing import Any
 
-from ..exceptions import InconsistentSourceError
 from .normalization import _classify_status
 
 _CURRENT = re.compile(r"(?:current|curr?|电流)[(\[](m?a)[)\]]", re.I)
@@ -97,7 +96,6 @@ def _comparison(
     tolerance: float,
     step: int,
     *,
-    strict: bool,
     warnings: list[str],
     counter_intervals: list[dict[str, Any]] | None = None,
     timed_intervals: int = 1,
@@ -107,15 +105,14 @@ def _comparison(
     status = "checked"
     if counter_intervals:
         status = "counter_assisted" if timed_intervals else "counter_only"
-    if timed_intervals and abs(timed_expected - integrated) > tolerance:
+    difference = integrated - timed_expected
+    if timed_intervals and abs(difference) > tolerance:
         status = "mismatch"
         message = (
             f"NEWARE capacity mismatch in step occurrence {step}: integrated {integrated:.10g} Ah, "
             f"{source} {column} reports {timed_expected:.10g} Ah over the compared intervals, "
             f"tolerance {tolerance:.4g} Ah."
         )
-        if strict:
-            raise InconsistentSourceError(message)
         warnings.append(message)
     result = {
         "status": status,
@@ -123,6 +120,7 @@ def _comparison(
         "column": column,
         "integrated_ah": integrated,
         "instrument_ah": expected,
+        "difference_ah": difference if timed_intervals else None,
         "tolerance_ah": tolerance,
     }
     if counter_intervals:
@@ -157,11 +155,10 @@ def check_step_capacity(
     pd: Any,
     *,
     resolution: float,
-    strict: bool,
     warnings: list[str],
 ) -> dict[str, Any]:
     """Compare same-direction sampled currents against source counters without crossing a step boundary."""
-    from .neware import NewareAdapter, _duration_to_seconds, _first_existing
+    from .neware import NewareAdapter, _duration_to_seconds, _first_existing, _record_span
 
     if seconds is None:
         return _unchecked("No verified elapsed-time axis.")
@@ -219,6 +216,7 @@ def check_step_capacity(
         item: dict[str, Any] = {
             "occurrence": ordinal,
             "samples": len(rows),
+            **_record_span(rows, 0, -1, record_id),
             "comparisons": [],
             "unchecked": [],
         }
@@ -244,17 +242,8 @@ def check_step_capacity(
             timed_intervals=timed_intervals,
             ambiguous_intervals=[
                 {
-                    "first_row": int(rows.index[i]),
-                    "last_row": int(rows.index[i + 1]),
+                    **_record_span(rows, i, i + 1, record_id),
                     "reported_duration_s": float(dt[i]),
-                    **(
-                        {
-                            "first_record": str(rows[record_id].iloc[i]),
-                            "last_record": str(rows[record_id].iloc[i + 1]),
-                        }
-                        if record_id
-                        else {}
-                    ),
                 }
                 for i in ambiguous
             ],
@@ -314,7 +303,6 @@ def check_step_capacity(
                         integrated,
                         limit,
                         ordinal,
-                        strict=strict,
                         warnings=warnings,
                         counter_intervals=supplements,
                         timed_intervals=timed_intervals,
@@ -350,7 +338,6 @@ def check_step_capacity(
                     integrated,
                     limit,
                     ordinal,
-                    strict=strict,
                     warnings=warnings,
                 )
             )
@@ -385,5 +372,6 @@ def check_step_capacity(
     return {
         "status": status,
         "checked_steps": count,
+        "record_column": record_id,
         "steps": items,
     }

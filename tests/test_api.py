@@ -384,6 +384,9 @@ def test_neware_record_workbook_merges_continuations_and_step_cycle_context(tmp_
     assert reports[0].rows == 4
     assert (out_dir / "900-1C.bds.csv").exists()
     assert (out_dir / "neware-group-manifest.json").exists()
+    sidecar = out_dir / "900-1C.bds.csv.conversion-report.json"
+    report_json = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert report_json["metadata"]["step_capacity_check"]["record_column"] == "DataPoint"
     exported = pl.read_csv(out_dir / "900-1C.bds.csv")
     assert exported.columns[:6] == [
         "Record Index",

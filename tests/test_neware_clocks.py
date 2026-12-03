@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from itertools import pairwise
 
 import polars as pl
@@ -148,6 +149,18 @@ def test_terminal_time_tie_keeps_samples_and_supplements_once(tmp_path, strict):
     assert exported["Test Time (s)"].to_list() == recorded_time
     assert exported["Source Wall Time"][-1] == "2025-10-26T01:00:03"
     assert exported["Source Time Tie"].to_list() == [False, False, False, False, True]
+    sidecar = output.with_suffix(".parquet.conversion-report.json")
+    report_json = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert report_json["metadata"]["neware_timestamp_ties"]["pairs"] == [
+        {
+            "first_row": 3,
+            "last_row": 4,
+            "first_record": "4",
+            "last_record": "5",
+            "at_step_boundary": False,
+            "elapsed_s": 3.0,
+        }
+    ]
 
 
 @pytest.mark.parametrize("strict", [True, False])
@@ -181,7 +194,8 @@ def test_missing_reset_or_incompatible_counter_leaves_tie_unresolved(tmp_path, c
     assert not any(step["comparisons"] for step in check["steps"])
 
 
-def test_lenient_auto_read_flags_only_the_mismatched_step(tmp_path):
+@pytest.mark.parametrize("strict", [True, False])
+def test_auto_read_flags_only_the_mismatched_step(tmp_path, strict):
     # The second step's counter overstates the charge by 2 mAh.
     clock = list(range(8))
     capacities = [2 * i / 3.6 for i in range(4)] + [0, 2 / 3.6 + 2, 4 / 3.6 + 2, 6 / 3.6 + 2]
@@ -193,9 +207,7 @@ def test_lenient_auto_read_flags_only_the_mismatched_step(tmp_path):
         types=["CC Chg"] * 4 + ["CV Chg"] * 4,
         capacity_mah=capacities,
     )
-    with pytest.raises(UnsupportedFormatError, match="capacity mismatch in step occurrence 2"):
-        bds.read_with_report(path)
-    rows, report = bds.read_with_report(path, strict=False)
+    rows, report = bds.read_with_report(path, strict=strict)
     assert len(rows) == 8
     assert report.cycler == "neware"
     check = report.metadata["step_capacity_check"]
