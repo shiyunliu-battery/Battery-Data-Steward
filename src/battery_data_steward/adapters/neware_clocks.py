@@ -19,7 +19,7 @@ class RecordClock:
     problem: str | None = None
 
 
-def _check(clock: RecordClock, boundaries: Any) -> None:
+def _check(clock: RecordClock) -> None:
     values = clock.seconds
     if not values.map(isfinite).all():
         clock.problem = "missing or non-finite timestamp"
@@ -27,8 +27,8 @@ def _check(clock: RecordClock, boundaries: Any) -> None:
     delta = values.diff()
     if (delta < 0).any():
         clock.problem = "backward timestamp"
-    elif ((delta == 0) & ~boundaries).any():
-        clock.problem = "duplicate timestamp inside a step"
+    elif len(values) > 1 and not (delta > 0).any():
+        clock.problem = "clock never advances"
 
 
 def _interval_residual_span(left: RecordClock, right: RecordClock, runs: Any = None) -> float:
@@ -74,13 +74,13 @@ def reconcile_record_clocks(
         local_delta = step.seconds.diff().where(~boundaries)
         if not step.seconds.map(isfinite).all():
             step.problem = "missing or non-finite timestamp"
-        elif (local_delta <= 0).any():
-            step.problem = "non-increasing timestamp inside a step"
+        elif (local_delta < 0).any():
+            step.problem = "backward timestamp inside a step"
         if step_global and not step.problem:
-            _check(step_global, boundaries)
+            _check(step_global)
     direct = [clock for clock in (elapsed, wall) if clock is not None]
     for clock in direct:
-        _check(clock, boundaries)
+        _check(clock)
     usable = [clock for clock in direct if clock.problem is None]
     local = step if step is not None and not step.problem else None
     if step_global and (step_global.problem or local is None):
@@ -102,11 +102,32 @@ def reconcile_record_clocks(
             "within_step_ties": int(((delta == 0) & ~boundaries).sum()),
             "problem": clock.problem,
         }
-    if len(usable) == 2 and _agrees(*usable):
+    if (
+        step_global is not None
+        and usable
+        and not ((step_global.seconds.diff() == 0) & ~boundaries).any()
+        and all(
+            clock.tick > step_global.tick
+            and ((clock.seconds.diff() == 0) & ~boundaries).any()
+            and _agrees(clock, step_global)
+            for clock in usable
+        )
+    ):
+        selected = step_global
+        warnings.append(f"NEWARE {selected.name} resolves ties on the coarser whole-test clocks.")
+    elif len(usable) == 2 and _agrees(*usable):
         selected, alternative = usable
         # Agreement at the elapsed clock's precision can hide finer intervals.
         # Confirm that detail within each step and keep the wall clock's observed gaps.
         if (
+            alternative.tick < selected.tick
+            and not details[alternative.name]["within_step_ties"]
+            and details[selected.name]["within_step_ties"]
+            and (local is None or _agrees(alternative, local, runs))
+        ):
+            warnings.append(f"NEWARE {alternative.name} resolves within-step ties in {selected.name}.")
+            selected = alternative
+        elif (
             local is not None
             and max(alternative.tick, local.tick) < selected.tick
             and _agrees(alternative, local, runs)
@@ -155,25 +176,3 @@ def reconcile_record_clocks(
     if local and not _agrees(selected, local, runs):
         warnings.append(f"NEWARE step clock and corroborated record clocks disagree; using {selected.name}.")
     return selected, warnings, details
-
-
-def separate_boundary_ties(seconds: list[float]) -> list[float]:
-    """Separate verified simultaneous boundary samples without moving the next distinct timestamp."""
-    result = list(seconds)
-    start = 0
-    while start < len(seconds):
-        stop = start + 1
-        while stop < len(seconds) and seconds[stop] == seconds[start]:
-            stop += 1
-        if stop > start + 1:
-            shift = 1e-6
-            if stop < len(seconds):
-                shift = min(shift, (seconds[stop] - seconds[start]) / (stop - start))
-            for i in range(start + 1, stop):
-                result[i] = seconds[start] + (i - start) * shift
-                if result[i] <= result[i - 1] or (stop < len(seconds) and result[i] >= seconds[stop]):
-                    raise InconsistentSourceError(
-                        "NEWARE step boundary times cannot be represented distinctly."
-                    )
-        start = stop
-    return result

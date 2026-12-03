@@ -908,7 +908,7 @@ def _auto_process_timeseries(
             result = adapter.process(
                 input_path,
                 profile=profile,
-                strict=False,
+                strict=strict,
                 keep_raw=keep_raw,
                 current_sign=current_sign,
                 repair_policy=repair_policy,
@@ -916,8 +916,6 @@ def _auto_process_timeseries(
             )
             report = validate(result.data, strict=True)
             if report.valid:
-                if strict:
-                    return adapter, result
                 return adapter, result
             fallback = fallback or (adapter, result)
             failures.append(f"{adapter.id}: " + "; ".join(issue.message for issue in report.issues))

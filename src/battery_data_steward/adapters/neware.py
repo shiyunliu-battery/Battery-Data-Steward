@@ -17,10 +17,11 @@ import polars as pl
 from ..exceptions import UnsupportedFormatError
 from ..io import read_table, read_table_with_metadata, read_text, xlsx_sheet_names
 from ..reports import ColumnProvenance, DetectionResult
+from ..schema import SOURCE_TIME_TIE
 from .base import AdapterResult
 from .generic import GenericAdapter
 from .neware_capacity import capacity_quanta, check_step_capacity
-from .neware_clocks import RecordClock, reconcile_record_clocks, separate_boundary_ties
+from .neware_clocks import RecordClock, reconcile_record_clocks
 
 
 class NewareAdapter(GenericAdapter):
@@ -283,6 +284,7 @@ class NewareAdapter(GenericAdapter):
                     pd,
                     selection="explicit-record-sheet",
                     record_paths=record_paths,
+                    strict=bool(options.get("source_strict", True)),
                 )
             if not _is_neware_detail_sheet(requested):
                 return None
@@ -302,6 +304,7 @@ class NewareAdapter(GenericAdapter):
                         if len(record_sheets) == 1
                         else "neware-split-record-sheets",
                         record_paths=record_paths,
+                        strict=bool(options.get("source_strict", True)),
                     )
             selection = "neware-detail-sheet" if len(detail_sheets) == 1 else "neware-split-detail-sheets"
         if not detail_sheets:
@@ -477,6 +480,10 @@ class NewareAdapter(GenericAdapter):
         context_columns = {
             "Step Type": "NEWARE Step Type",
             "NEWARE Step Type": "NEWARE Step Type",
+            SOURCE_TIME_TIE: SOURCE_TIME_TIE,
+            "Source Elapsed Time": "Source Elapsed Time",
+            "Source Step Time": "Source Step Time",
+            "Source Wall Time": "Source Wall Time",
         }
         appended: list[str] = []
         for source, label in context_columns.items():
@@ -628,6 +635,7 @@ def _read_neware_record_workbook(
     *,
     selection: str,
     record_paths: list[Path] | None = None,
+    strict: bool = True,
 ) -> AdapterResult:
     frames = []
     record_sheet_refs: list[str] = []
@@ -694,14 +702,16 @@ def _read_neware_record_workbook(
         metadata["neware_step_duration_record_count"] = len(combined)
         if record_id:
             metadata["neware_step_duration_record_column"] = record_id
-    physical = _set_record_clock(combined, durations, pd, metadata, warnings)
+    clock, resolution = _set_record_clock(combined, durations, pd, metadata, warnings)
     # Each compared source must support the declared precision. General-format
     # inputs have no declared rounding allowance.
     quanta = [part.attrs.get("neware_quanta", {}) for part in frames]
     combined.attrs["neware_quanta"] = {
         column: min(values.get(column, 0.0) for values in quanta) for column in set().union(*quanta)
     }
-    metadata["step_capacity_check"] = check_step_capacity(combined, step_frame, physical, pd)
+    metadata["step_capacity_check"] = check_step_capacity(
+        combined, step_frame, clock, pd, resolution=resolution, strict=strict, warnings=warnings
+    )
     combined = combined.drop(columns=["__bds_step_row"], errors="ignore")
     metadata.update({"raw_rows": len(combined), "raw_columns": [str(col) for col in combined.columns]})
     return AdapterResult(_pandas_to_polars_frame(combined, pd), warnings=warnings, metadata=metadata)
@@ -1314,7 +1324,7 @@ def _set_record_clock(
     pd: Any,
     metadata: dict[str, Any],
     warnings: list[str],
-) -> list[float]:
+) -> tuple[list[float], float]:
     elapsed_col = _first_existing(frame.columns, NewareAdapter.column_aliases["test_time_s"][1:])
     step_col = _first_existing(frame.columns, NewareAdapter.column_aliases["step_time_s"])
     date_col = _first_existing(frame.columns, NewareAdapter.column_aliases["date_time"])
@@ -1354,15 +1364,31 @@ def _set_record_clock(
         metadata["total_time_strictly_increasing"] = bool(
             elapsed.seconds.notna().all() and (elapsed.seconds.diff().iloc[1:] > 0).all()
         )
+    tied = selected.seconds.diff().eq(0)
+    if tied.any():
+        frame[SOURCE_TIME_TIE] = tied
+        for source, label in (
+            (elapsed_col, "Source Elapsed Time"),
+            (step_col, "Source Step Time"),
+            (date_col, "Source Wall Time"),
+        ):
+            if source is not None:
+                frame[label] = frame[source]
+        within = int((tied & ~boundaries).sum())
+        metadata["neware_timestamp_ties"] = {
+            "within_step": within,
+            "at_step_boundary": int(tied.sum()) - within,
+            "clock_resolution_s": selected.tick,
+            "row_flag": SOURCE_TIME_TIE,
+        }
+        warnings.append(
+            f"NEWARE {selected.name}: retained {int(tied.sum())} equal source timestamps in record order."
+        )
+    metadata.update(test_time_source=selected.name, test_time_duplicate_timestamps_adjusted=False)
     physical = selected.seconds.tolist()
-    exported = separate_boundary_ties(physical)
-    adjusted = exported != physical
-    metadata.update(test_time_source=selected.name, test_time_duplicate_timestamps_adjusted=adjusted)
-    if adjusted:
-        warnings.append(f"NEWARE {selected.name}: simultaneous step-boundary records separated for export.")
-    if selected is not elapsed or adjusted:
-        frame["BDS test_time_s"] = exported
-    return physical
+    if selected is not elapsed:
+        frame["BDS test_time_s"] = physical
+    return physical, selected.tick
 
 
 def _append_record_context_from_summaries(

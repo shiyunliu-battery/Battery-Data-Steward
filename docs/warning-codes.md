@@ -20,6 +20,7 @@ Common validation issue codes include:
 | `non-numeric-required` | A required numeric column has non-numeric values. | Check header-row detection and decimal formatting. |
 | `non-finite-required` | A required numeric column contains NaN or infinity. | Remove or repair invalid rows before analysis. |
 | `non-increasing-test-time` | `test_time_s` is not strictly increasing. | Use `repair_policy="repair"` only if shifting or sorting is scientifically acceptable. |
+| `source-time-ties` | Equal source timestamps are marked in `Source Time Tie` and kept in record order. | Use the NEWARE conversion report to locate intervals with unresolved timing. |
 | `missing-sample-timepoints` | A regular `test_time_s` grid has one or more missing sample points. | Review `metadata["time_sampling"]`; use `time_sampling_policy="warn"` to avoid interpolation or set the expected interval explicitly. |
 | `missing-optional-column` | Optional metadata or measurement columns are absent. | Informational for audits; not a quality-score penalty. |
 | `uncounted-wall-time` | Between two consecutive records the wall clock (`unix_time_s`) advanced more than `test_time_s`; the test clock did not count that time (for example, a suspended test). Warning only. | Review `metadata["clock_divergence"]["events"]`; decide whether analyses spanning the interval (relaxation, self-discharge, thermal recovery) are affected. |

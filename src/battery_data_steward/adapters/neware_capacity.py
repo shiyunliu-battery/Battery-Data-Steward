@@ -90,25 +90,78 @@ def _counter_change(column: str, value: float, mode: str | None) -> float:
 
 
 def _comparison(
-    source: str, column: str, expected: float, integrated: float, tolerance: float, step: int
+    source: str,
+    column: str,
+    expected: float,
+    integrated: float,
+    tolerance: float,
+    step: int,
+    *,
+    strict: bool,
+    warnings: list[str],
+    counter_intervals: list[dict[str, Any]] | None = None,
+    timed_intervals: int = 1,
 ) -> dict[str, Any]:
-    if abs(expected - integrated) > tolerance:
-        raise InconsistentSourceError(
+    supplement = math.fsum(item["capacity_ah"] for item in counter_intervals or ())
+    timed_expected = expected - supplement
+    status = "checked"
+    if counter_intervals:
+        status = "counter_assisted" if timed_intervals else "counter_only"
+    if timed_intervals and abs(timed_expected - integrated) > tolerance:
+        status = "mismatch"
+        message = (
             f"NEWARE capacity mismatch in step occurrence {step}: integrated {integrated:.10g} Ah, "
-            f"{source} {column} reports {expected:.10g} Ah, tolerance {tolerance:.4g} Ah."
+            f"{source} {column} reports {timed_expected:.10g} Ah over the compared intervals, "
+            f"tolerance {tolerance:.4g} Ah."
         )
-    return {
+        if strict:
+            raise InconsistentSourceError(message)
+        warnings.append(message)
+    result = {
+        "status": status,
         "source": source,
         "column": column,
         "integrated_ah": integrated,
         "instrument_ah": expected,
         "tolerance_ah": tolerance,
     }
+    if counter_intervals:
+        result.update(
+            instrument_timed_ah=timed_expected,
+            counter_supplement_ah=supplement,
+            combined_ah=integrated + supplement,
+            counter_intervals=counter_intervals,
+        )
+    return result
 
 
-def check_step_capacity(records: Any, steps: Any, seconds: Any, pd: Any) -> dict[str, Any]:
+def _ambiguous_intervals(dt: Any) -> list[int]:
+    """Include intervals bordering interior clock ties to avoid counting one clock tick twice."""
+    ties = [i for i, duration in enumerate(dt) if duration == 0]
+    if not ties:
+        return []
+    last_timed = max((i for i, duration in enumerate(dt) if duration > 0), default=-1)
+    ambiguous = set(ties)
+    for i in ties:
+        if i < last_timed:
+            if i:
+                ambiguous.add(i - 1)
+            ambiguous.add(i + 1)
+    return sorted(ambiguous)
+
+
+def check_step_capacity(
+    records: Any,
+    steps: Any,
+    seconds: Any,
+    pd: Any,
+    *,
+    resolution: float,
+    strict: bool,
+    warnings: list[str],
+) -> dict[str, Any]:
     """Compare same-direction sampled currents against source counters without crossing a step boundary."""
-    from .neware import _duration_to_seconds, _first_existing
+    from .neware import NewareAdapter, _duration_to_seconds, _first_existing
 
     if seconds is None:
         return _unchecked("No verified elapsed-time axis.")
@@ -122,8 +175,9 @@ def check_step_capacity(records: Any, steps: Any, seconds: Any, pd: Any) -> dict
     current_col = current_cols[0]
     current_scale = _scale(current_col, _CURRENT)
     type_col = _first_existing(records.columns, ("Step Type", "Status"))
-    time_col = _first_existing(records.columns, ("Time", "Step Time", "Step Time(h:min:s.ms)"))
+    time_col = _first_existing(records.columns, NewareAdapter.column_aliases["step_time_s"])
     total_col = _first_existing(records.columns, ("Total Time", "Test Time"))
+    record_id = _first_existing(records.columns, NewareAdapter.column_aliases["record_index"])
     step_time = (
         None
         if steps is None
@@ -176,20 +230,48 @@ def check_step_capacity(records: Any, steps: Any, seconds: Any, pd: Any) -> dict
             item["unchecked"].append("The current changes sign within this occurrence.")
             continue
         dt = elapsed[1:] - elapsed[:-1]
-        if min(dt) < 0 or elapsed[-1] <= elapsed[0]:
-            item["unchecked"].append("No increasing time interval covers this occurrence.")
+        if min(dt) < 0:
+            item["unchecked"].append("Time reverses inside this occurrence.")
             continue
         amps = abs(current)
         midpoint = (amps[:-1] + amps[1:]) / 2
-        integrated = math.fsum(midpoint * dt) / 3600
+        ambiguous = _ambiguous_intervals(dt)
+        timed_dt = dt.copy()
+        timed_dt[ambiguous] = 0
+        timed_intervals = int((timed_dt > 0).sum())
+        integrated = math.fsum(midpoint * timed_dt) / 3600
+        item.update(
+            timed_intervals=timed_intervals,
+            ambiguous_intervals=[
+                {
+                    "first_row": int(rows.index[i]),
+                    "last_row": int(rows.index[i + 1]),
+                    "reported_duration_s": float(dt[i]),
+                    **(
+                        {
+                            "first_record": str(rows[record_id].iloc[i]),
+                            "last_record": str(rows[record_id].iloc[i + 1]),
+                        }
+                        if record_id
+                        else {}
+                    ),
+                }
+                for i in ambiguous
+            ],
+        )
         # The endpoint envelope covers left-, right- and trapezoid sampling of a
         # change contained between the two measured endpoint currents.
-        allowance = float(sum(abs(amps[1:] - amps[:-1]) * dt) / 7200)
+        allowance = float(sum(abs(amps[1:] - amps[:-1]) * timed_dt) / 7200)
         # For rounded timestamps a perturbation of +/- half a tick at each time
         # enters adjacent trapezoids with opposite signs.
         tick = min((_clock_quantum(rows[c]) for c in (time_col, total_col) if c), default=0)
-        allowance += tick * (midpoint[0] + midpoint[-1] + sum(abs(midpoint[1:] - midpoint[:-1]))) / 7200
-        allowance += quanta.get(current_col, 0) * current_scale * (elapsed[-1] - elapsed[0]) / 7200
+        timed_midpoint = midpoint * (timed_dt > 0)
+        allowance += (
+            tick
+            * (timed_midpoint[0] + timed_midpoint[-1] + sum(abs(timed_midpoint[1:] - timed_midpoint[:-1])))
+            / 7200
+        )
+        allowance += quanta.get(current_col, 0) * current_scale * math.fsum(timed_dt) / 7200
         # Protect only against floating-point rounding when the instrument declares no resolution.
         allowance += 4 * math.ulp(integrated)
         for col in record_caps:
@@ -207,9 +289,42 @@ def check_step_capacity(records: Any, steps: Any, seconds: Any, pd: Any) -> dict
             limit = float(
                 allowance + (quanta.get(col, 0) + math.ulp(values[0]) + math.ulp(values[-1])) * scale
             )
-            item["comparisons"].append(_comparison("record", col, change, integrated, limit, ordinal))
+            supplements = []
+            for i, interval in zip(ambiguous, item["ambiguous_intervals"], strict=True):
+                increment = _counter_change(col, float(values[i + 1] - values[i]), mode) * scale
+                counter_rounding = (
+                    quanta.get(col, 0) + math.ulp(values[i]) + math.ulp(values[i + 1])
+                ) * scale
+                peak = max(amps[i], amps[i + 1]) + quanta.get(current_col, 0) * current_scale / 2
+                possible = peak * (dt[i] + resolution) / 3600 + counter_rounding
+                if increment < 0 or increment > possible + 4 * math.ulp(possible):
+                    item["unchecked"].append(
+                        f"Counter {col} is inconsistent with clock resolution at rows "
+                        f"{interval['first_row']}-{interval['last_row']}."
+                    )
+                    break
+                supplements.append({**interval, "capacity_ah": increment})
+                limit += counter_rounding
+            else:
+                item["comparisons"].append(
+                    _comparison(
+                        "record",
+                        col,
+                        change,
+                        integrated,
+                        limit,
+                        ordinal,
+                        strict=strict,
+                        warnings=warnings,
+                        counter_intervals=supplements,
+                        timed_intervals=timed_intervals,
+                    )
+                )
         for col in step_caps:
             if not _in_scope(col, mode):
+                continue
+            if ambiguous:
+                item["unchecked"].append(f"Summary {col} spans intervals without independent timing.")
                 continue
             if not verified or time_col is None or step_time is None:
                 item["unchecked"].append(f"Summary {col} has no verified step or endpoint coverage.")
@@ -235,14 +350,40 @@ def check_step_capacity(records: Any, steps: Any, seconds: Any, pd: Any) -> dict
                     integrated,
                     limit,
                     ordinal,
+                    strict=strict,
+                    warnings=warnings,
                 )
             )
         if not item["comparisons"] and not item["unchecked"]:
             item["unchecked"].append("No direction-compatible instrument capacity.")
-    count = sum(bool(item["comparisons"]) for item in items)
-    status = "checked" if items and all(not item["unchecked"] for item in items) else "partial"
+    for item in items:
+        comparisons = {c["status"] for c in item["comparisons"]}
+        if "mismatch" in comparisons:
+            item["status"] = "mismatch"
+        elif comparisons.intersection({"counter_assisted", "counter_only"}):
+            item["status"] = "counter_assisted"
+        elif not comparisons:
+            item["status"] = "not_assessable"
+        else:
+            item["status"] = "partial" if item["unchecked"] else "checked"
+    statuses = {item["status"] for item in items}
+    count = sum(any(c["status"] != "counter_only" for c in item["comparisons"]) for item in items)
+    assisted_steps = sum(item["status"] == "counter_assisted" for item in items)
+    if assisted_steps:
+        warnings.append(
+            f"NEWARE capacity uses instrument counter increments in {assisted_steps} step occurrence(s) "
+            "where clock resolution limits the interval calculation."
+        )
+    if "mismatch" in statuses:
+        status = "mismatch"
+    elif "counter_assisted" in statuses:
+        status = "counter_assisted"
+    elif not count:
+        status = "not_assessable"
+    else:
+        status = "partial" if any(item["unchecked"] for item in items) else "checked"
     return {
-        "status": status if count else "not_assessable",
+        "status": status,
         "checked_steps": count,
         "steps": items,
     }

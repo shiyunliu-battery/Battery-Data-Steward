@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from itertools import pairwise
 
+import polars as pl
 import pytest
 
 import bds
@@ -114,6 +115,101 @@ def test_no_valid_clock_cannot_manufacture_sample_times(tmp_path):
     path = _workbook(tmp_path / "frozen.xlsx", elapsed=[0, 0, 0], step=[0, 0, 0])
     with pytest.raises(UnsupportedFormatError, match="clock"):
         bds.read_with_report(path, cycler="neware")
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_terminal_time_tie_keeps_samples_and_supplements_once(tmp_path, strict):
+    recorded_time = [0, 1, 2, 3, 3]
+    capacity = [2 * t / 3.6 for t in [0, 1, 2, 3, 3.1]]
+    path = _workbook(
+        tmp_path / "terminal-tie.xlsx",
+        elapsed=recorded_time,
+        step=recorded_time,
+        wall=recorded_time,
+        capacity_mah=capacity,
+    )
+    rows, report = bds.read_with_report(path, strict=strict, repair_policy="repair")
+    assert rows["record_index"].to_list() == [1, 2, 3, 4, 5]
+    assert rows["test_time_s"].to_list() == recorded_time
+    assert rows["Source Elapsed Time"].to_list() == recorded_time
+    assert rows["Source Time Tie"].to_list() == [False, False, False, False, True]
+    assert report.validation.valid
+    check = report.metadata["step_capacity_check"]
+    assert check["status"] == "counter_assisted"
+    comparison = check["steps"][0]["comparisons"][0]
+    assert comparison["integrated_ah"] == pytest.approx(2 * 3 / 3600)
+    assert comparison["instrument_timed_ah"] == pytest.approx(2 * 3 / 3600)
+    assert comparison["counter_supplement_ah"] == pytest.approx(2 * 0.1 / 3600)
+    assert comparison["combined_ah"] == pytest.approx(2 * 3.1 / 3600)
+    assert comparison["counter_intervals"][0]["last_record"] == "5"
+    output = tmp_path / "converted.parquet"
+    bds.convert(path, output, format="parquet", strict=strict)
+    exported = pl.read_parquet(output)
+    assert exported["Test Time (s)"].to_list() == recorded_time
+    assert exported["Source Wall Time"][-1] == "2025-10-26T01:00:03"
+    assert exported["Source Time Tie"].to_list() == [False, False, False, False, True]
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_repeated_interior_ties_cannot_add_to_the_same_rounded_second_twice(tmp_path, strict):
+    time = [i // 2 for i in range(121)]
+    path = _workbook(
+        tmp_path / "rounded.xlsx",
+        elapsed=time,
+        step=time,
+        wall=time,
+        capacity_mah=[2 * (i / 2) / 3.6 for i in range(121)],
+    )
+    rows, report = bds.read_with_report(path, strict=strict)
+    assert rows["test_time_s"].to_list() == time
+    assert report.metadata["neware_timestamp_ties"]["within_step"] == 60
+    step = report.metadata["step_capacity_check"]["steps"][0]
+    comparison = step["comparisons"][0]
+    assert step["timed_intervals"] == 0
+    assert comparison["status"] == "counter_only"
+    assert comparison["combined_ah"] == pytest.approx(2 * 60 / 3600)
+
+
+@pytest.mark.parametrize("counter", [None, [0, 0.5, 0.1], [0, 0.5, 50]])
+def test_missing_reset_or_incompatible_counter_leaves_tie_unresolved(tmp_path, counter):
+    time = [0, 1, 1]
+    path = _workbook(tmp_path / "unresolved.xlsx", elapsed=time, step=time, wall=time, capacity_mah=counter)
+    rows, report = bds.read_with_report(path)
+    assert rows["Source Time Tie"].to_list() == [False, False, True]
+    check = report.metadata["step_capacity_check"]
+    assert check["status"] == "not_assessable"
+    assert not any(step["comparisons"] for step in check["steps"])
+
+
+def test_lenient_auto_read_flags_only_the_mismatched_step(tmp_path):
+    # The second step's counter overstates the charge by 2 mAh.
+    clock = list(range(8))
+    capacities = [2 * i / 3.6 for i in range(4)] + [0, 2 / 3.6 + 2, 4 / 3.6 + 2, 6 / 3.6 + 2]
+    path = _workbook(
+        tmp_path / "step-mismatch.xlsx",
+        elapsed=clock,
+        wall=clock,
+        step=list(range(4)) * 2,
+        types=["CC Chg"] * 4 + ["CV Chg"] * 4,
+        capacity_mah=capacities,
+    )
+    with pytest.raises(UnsupportedFormatError, match="capacity mismatch in step occurrence 2"):
+        bds.read_with_report(path)
+    rows, report = bds.read_with_report(path, strict=False)
+    assert len(rows) == 8
+    assert report.cycler == "neware"
+    check = report.metadata["step_capacity_check"]
+    assert check["status"] == "mismatch"
+    assert [item["status"] for item in check["steps"]] == ["checked", "mismatch"]
+    assert any("capacity mismatch in step occurrence 2" in warning for warning in report.warnings)
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_unresolved_backward_timestamps_still_refuse(tmp_path, strict):
+    time = [0, 2, 1, 3]
+    path = _workbook(tmp_path / "backward.xlsx", elapsed=time, step=time, wall=time)
+    with pytest.raises(UnsupportedFormatError, match="backward timestamp"):
+        bds.read_with_report(path, strict=strict)
 
 
 def test_cold_start_wall_clock_jump_does_not_extend_the_discharge(tmp_path):

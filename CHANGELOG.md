@@ -15,9 +15,11 @@
     `date` or `refused`), and a refused join is a read warning.
 - NEWARE record workbooks reconcile elapsed, wall and step clocks at their encoded precision.
   Finer wall-clock intervals can be retained when the step clock corroborates them.
-  Only verified boundary ties are separated for export. The report records the selected
-  clock and compares integrated current with available instrument capacity counters.
-  Unresolved clock or capacity contradictions stop the read.
+  Equal source timestamps are preserved in record order and flagged. The report
+  compares integrated current over timed intervals with instrument capacity counters
+  and can supplement intervals with unresolved timing using same-step counter increments.
+  An unresolved clock conflict stops the read. A capacity mismatch stops strict reads
+  and flags the affected step in lenient reads.
 - NEWARE workbook headers that state their unit twice, as BTS exports write them
   (`Voltage(V)(V)`, `Current(A)(A)`), are read with the unit once. Such files were refused
   before: no voltage or current column was found.

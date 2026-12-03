@@ -93,7 +93,7 @@ class Adapter:
         repair_policy: str = "warn",
         options: dict[str, Any] | None = None,
     ) -> AdapterResult:
-        raw_result = self.read_raw_with_metadata(path, options=options)
+        raw_result = self.read_raw_with_metadata(path, options={**(options or {}), "source_strict": strict})
         raw = raw_result.data
         normalized = self.normalize(
             raw,

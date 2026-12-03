@@ -904,9 +904,9 @@ def test_neware_elapsed_time_that_repeats_at_a_step_boundary_keeps_its_resolutio
     )
     df, report = bds.read_with_report(raw, cycler="neware")
     assert report.metadata["test_time_source"] == "Total Time"
-    assert df["test_time_s"].to_list() == pytest.approx(
-        [0.0, 1.0, 1.000001, 1.1, 1.2, 2.0, 2.000001, 2.1], abs=1e-9
-    )
+    assert df["test_time_s"].to_list() == pytest.approx([0.0, 1.0, 1.0, 1.1, 1.2, 2.0, 2.0, 2.1], abs=1e-9)
+    assert df["Source Time Tie"].to_list() == [False, False, True, False, False, False, True, False]
+    assert report.metadata["neware_timestamp_ties"]["at_step_boundary"] == 2
 
 
 def test_neware_elapsed_time_that_goes_back_gives_way_to_the_date_column(tmp_path):
