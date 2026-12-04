@@ -771,3 +771,44 @@ def test_matlab_nested_struct_vectors_convert(tmp_path):
 
     assert df["test_time_s"].to_list() == [0.0, 1.0, 2.0]
     assert df["voltage_v"].to_list() == [3.4, 3.5, 3.6]
+
+
+def test_matlab_struct_time_alias_does_not_match_current(tmp_path):
+    # Field order mirrors a public struct export where ``current`` precedes ``time``.
+    # The one-letter Time alias ``t`` must not claim ``data_current`` by suffix.
+    scipy_io = pytest.importorskip("scipy.io")
+    raw = tmp_path / "struct_current_before_time.mat"
+    scipy_io.savemat(
+        raw,
+        {
+            "data": {
+                "capacity": [2.0, 1.99, 1.98, 1.97],
+                "voltage": [3.65, 3.64, 3.63, 3.62],
+                "current": [-24.9, -25.4, -25.7, -33.7],
+                "time": [0.0, 0.1006, 0.2008, 0.2999],
+                "step_index": [16, 16, 16, 16],
+            }
+        },
+    )
+
+    df, report = bds.read_with_report(raw, cycler="generic", current_sign="preserve")
+
+    assert df["test_time_s"].to_list() == pytest.approx([0.0, 0.1006, 0.2008, 0.2999])
+    assert df["current_a"].to_list() == [-24.9, -25.4, -25.7, -33.7]
+    assert report.validation.valid
+
+
+def test_matlab_short_aliases_require_a_name_segment():
+    from battery_data_steward.io import _matlab_name_matches
+
+    time_aliases = ("time", "t")
+    assert _matlab_name_matches("t", time_aliases, loose=False)
+    assert _matlab_name_matches("data_time", time_aliases, loose=False)
+    assert not _matlab_name_matches("data_current", time_aliases, loose=True)
+    assert not _matlab_name_matches("Dataset_CycCount", time_aliases, loose=True)
+    assert not _matlab_name_matches("Dataset_tStep", time_aliases, loose=True)
+    voltage_aliases = ("voltage", "u", "v")
+    assert _matlab_name_matches("Dataset_U", voltage_aliases, loose=False)
+    assert _matlab_name_matches("batteryVoltage", voltage_aliases, loose=False)
+    assert _matlab_name_matches("packvoltage", voltage_aliases, loose=True)
+    assert not _matlab_name_matches("packvoltage", voltage_aliases, loose=False)

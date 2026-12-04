@@ -785,25 +785,55 @@ def _matlab_vectors_to_frame(variables: dict[str, Any]) -> pl.DataFrame | None:
     selected: dict[str, list[float | int | None]] = {}
     expected_length: int | None = None
     for label, names in alias_slugs.items():
-        for name, value in variables.items():
-            slug = _slug(name)
-            if slug not in names and not any(slug.endswith(alias) for alias in names):
-                continue
-            array = np.asarray(value).squeeze()
-            if array.ndim != 1 or array.size == 0:
-                continue
-            if expected_length is None:
-                expected_length = int(array.size)
-            if int(array.size) != expected_length:
-                continue
-            selected[label] = _array_to_values(array)
-            break
+        # Whole-name and trailing-segment matches take precedence over loose suffix
+        # matches, so that e.g. ``data_time`` wins over ``data_current`` for Time.
+        for loose in (False, True):
+            matched = False
+            for name, value in variables.items():
+                if not _matlab_name_matches(name, names, loose=loose):
+                    continue
+                array = np.asarray(value).squeeze()
+                if array.ndim != 1 or array.size == 0:
+                    continue
+                if expected_length is None:
+                    expected_length = int(array.size)
+                if int(array.size) != expected_length:
+                    continue
+                selected[label] = _array_to_values(array)
+                matched = True
+                break
+            if matched:
+                break
     if {"Time", "Voltage", "Current"}.issubset(selected):
         return pl.DataFrame(selected)
     paired = _matlab_paired_vectors_to_frame(variables)
     if paired is not None:
         return paired
     return None
+
+
+_MATLAB_NAME_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_MATLAB_MIN_LOOSE_ALIAS = 3
+
+
+def _matlab_name_matches(name: str, aliases: tuple[str, ...], *, loose: bool) -> bool:
+    """Match a flattened MATLAB variable name against slugged aliases.
+
+    Strict matching accepts the whole name or a trailing run of its name segments
+    (``Dataset_U`` -> ``u``, ``data_time`` -> ``time``). Loose matching also accepts
+    a plain slug suffix, but only for aliases of at least three characters: a
+    one- or two-letter alias such as ``t`` must not match ``data_current``.
+    """
+    slug = _slug(name)
+    if slug in aliases:
+        return True
+    segments = _MATLAB_NAME_SEGMENT.findall(str(name))
+    trailing = {_slug("".join(segments[index:])) for index in range(1, len(segments))}
+    if trailing & set(aliases):
+        return True
+    if not loose:
+        return False
+    return any(len(alias) >= _MATLAB_MIN_LOOSE_ALIAS and slug.endswith(alias) for alias in aliases)
 
 
 def _matlab_paired_vectors_to_frame(variables: dict[str, Any]) -> pl.DataFrame | None:
