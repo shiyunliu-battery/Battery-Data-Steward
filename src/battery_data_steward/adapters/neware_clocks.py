@@ -51,6 +51,8 @@ def reconcile_record_clocks(
     step: RecordClock | None,
     boundaries: Any,
     step_durations: dict[int, float],
+    *,
+    prefer_record_time: bool = False,
 ) -> tuple[RecordClock, list[str], dict[str, Any]]:
     """Select a clock that other usable clocks corroborate, retaining the reason for every exclusion."""
     runs = boundaries.cumsum()
@@ -85,6 +87,17 @@ def reconcile_record_clocks(
     local = step if step is not None and not step.problem else None
     if step_global and (step_global.problem or local is None):
         step_global = None
+    # A record clock with verified step boundaries measures intervals within
+    # steps. In the two-clock layout the calendar clock still spans the resets.
+    use_record_time = (
+        prefer_record_time
+        and elapsed is None
+        and wall is not None
+        and wall.problem is None
+        and local is not None
+        and local.seconds.ge(0).all()
+        and (local.seconds.diff().where(~boundaries) > 0).any()
+    )
 
     names = [clock for clock in (*direct, step) if clock is not None]
     if not names:
@@ -154,7 +167,7 @@ def reconcile_record_clocks(
         selected = matches[0]
     elif usable:
         selected = usable[0]
-        if local and not _agrees(selected, local, runs):
+        if local and not use_record_time and not _agrees(selected, local, runs):
             raise InconsistentSourceError(
                 f"NEWARE clocks {selected.name} and {local.name} disagree within a step."
             )
@@ -175,7 +188,9 @@ def reconcile_record_clocks(
             )
     if local:
         details[local.name]["agrees_within_steps"] = _agrees(selected, local, runs)
-        if not details[local.name]["agrees_within_steps"]:
+        if use_record_time:
+            details[local.name]["preferred_for_within_step_intervals"] = True
+        elif not details[local.name]["agrees_within_steps"]:
             warnings.append(
                 f"NEWARE step clock and corroborated record clocks disagree; using {selected.name}."
             )

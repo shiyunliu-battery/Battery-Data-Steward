@@ -25,6 +25,7 @@ from .neware_clocks import RecordClock, reconcile_record_clocks
 from .neware_context import ClockReference, read_neware_source_context, workbook_labels
 
 _STEP_TYPE_COLUMNS = ("Step Type", "Status", "Step Name")
+_RECORD_TIME_COLUMN = "Record Time(h:min:s.ms)"
 
 
 class NewareAdapter(GenericAdapter):
@@ -79,7 +80,7 @@ class NewareAdapter(GenericAdapter):
             "Relative Time",
             "Relative Time(h:min:s.ms)",
             "Relative Time (h:min:s.ms)",
-            "Record Time(h:min:s.ms)",
+            _RECORD_TIME_COLUMN,
             "StepTime(s)",
             "Step Time(s)",
             "时间(s)",
@@ -1426,6 +1427,75 @@ def _record_span(frame: Any, first: int, last: int, record_id: str | None) -> di
     return span
 
 
+def _record_timing_evidence(
+    frame: Any, wall: RecordClock, step: RecordClock, selected: RecordClock, runs: Any
+) -> dict[str, Any]:
+    """Describe timing evidence in the two-clock NEWARE record layout."""
+    record_id = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
+    limit = wall.tick + step.tick
+    residual = wall.seconds - step.seconds
+    wall_delta, step_delta = wall.seconds.diff(), step.seconds.diff()
+    delta = wall_delta - step_delta
+    # Report a wall tick lost or gained against an equal number of whole wall
+    # ticks measured by Record Time, as well as changes beyond the rounding limit.
+    whole_wall_ticks = ((step_delta / wall.tick).round() * wall.tick - step_delta).abs() <= 1e-8
+    interval_disagrees = (delta.abs() > limit + 1e-8) | (
+        (step_delta > 0) & whole_wall_ticks & (delta.abs() >= wall.tick - 1e-8)
+    )
+
+    def clock_span(first: int, last: int) -> dict[str, Any]:
+        return {
+            **_record_span(frame, first, last, record_id),
+            "first_wall_time": str(frame[wall.name].iloc[first]),
+            "last_wall_time": str(frame[wall.name].iloc[last]),
+            "first_step_time": str(frame[step.name].iloc[first]),
+            "last_step_time": str(frame[step.name].iloc[last]),
+        }
+
+    disagreements = []
+    for occurrence, offsets in residual.groupby(runs, sort=False):
+        low, high = offsets.idxmin(), offsets.idxmax()
+        spread = float(offsets[high] - offsets[low])
+        if spread <= limit + 1e-8:
+            continue
+        first, last = offsets.index[0], offsets.index[-1]
+        a, b = sorted((low, high))
+        changes = interval_disagrees.loc[offsets.index[1:]]
+        disagreements.append(
+            {
+                **_record_span(frame, first, last, record_id),
+                "step_occurrence": int(occurrence),
+                "offset_span_s": spread,
+                "offset_extrema": {
+                    **clock_span(a, b),
+                    "first_offset_s": float(offsets[a] - offsets[first]),
+                    "last_offset_s": float(offsets[b] - offsets[first]),
+                },
+                "interval_disagreements": [
+                    {
+                        **clock_span(i - 1, i),
+                        "wall_interval_s": float(wall_delta[i]),
+                        "step_interval_s": float(step_delta[i]),
+                        "wall_minus_step_s": float(delta[i]),
+                    }
+                    for i in changes.index[changes]
+                ],
+            }
+        )
+    return {
+        "record_column": record_id,
+        "wall_time_column": wall.name,
+        "test_time_column": selected.name,
+        "within_step_time_column": step.name,
+        "within_step_agreement_limit_s": limit,
+        "step_disagreements": disagreements,
+        "unverified_step_boundaries": [
+            {**clock_span(i - 1, i), "wall_interval_s": float(wall_delta[i])}
+            for i in runs.index[runs.ne(runs.shift())][1:]
+        ],
+    }
+
+
 def _set_record_clock(
     frame: Any,
     durations: list[dict[str, Any]],
@@ -1451,21 +1521,31 @@ def _set_record_clock(
         seconds = (dates - dates.iloc[0]).dt.total_seconds()
         wall = RecordClock(date_col, seconds, _clock_tick(seconds, frame[date_col]))
     boundaries = pd.Series(False, index=frame.index)
-    for aliases in (
-        ("__bds_step_row",),
-        ("Cycle Index", "Cycle ID", "Cycle"),
-        ("Step Index", "Step ID", "Step"),
-        ("Step Number",),
-        _STEP_TYPE_COLUMNS,
-    ):
-        name = _first_existing(frame.columns, aliases)
+    step_identifiers = [
+        _first_existing(frame.columns, aliases)
+        for aliases in (
+            ("__bds_step_row",),
+            ("Step Index", "Step ID", "Step"),
+            ("Step Number",),
+            _STEP_TYPE_COLUMNS,
+        )
+    ]
+    cycle = _first_existing(frame.columns, ("Cycle Index", "Cycle ID", "Cycle"))
+    for name in [*step_identifiers, cycle]:
         if name:
             identity = frame[name]
             boundaries |= identity.notna() & identity.shift().notna() & identity.ne(identity.shift())
     boundaries.iloc[0] = True
     runs = boundaries.cumsum()
     by_run = {int(runs.iloc[item["first_row"]]): item["duration_s"] for item in durations}
-    selected, clock_warnings, details = reconcile_record_clocks(elapsed, wall, step, boundaries, by_run)
+    prefer_record_time = (
+        step_col is not None
+        and step_col == _first_existing(frame.columns, (_RECORD_TIME_COLUMN,))
+        and any(name is not None and frame[name].notna().all() for name in step_identifiers)
+    )
+    selected, clock_warnings, details = reconcile_record_clocks(
+        elapsed, wall, step, boundaries, by_run, prefer_record_time=prefer_record_time
+    )
     warnings.extend(clock_warnings)
     metadata["neware_clock_checks"] = details
     if elapsed:
@@ -1508,6 +1588,22 @@ def _set_record_clock(
     metadata.update(test_time_source=selected.name, test_time_duplicate_timestamps_adjusted=False)
     if selected is not elapsed:
         frame["BDS test_time_s"] = selected.seconds
+    use_record_time = False
+    if (
+        wall is not None
+        and step is not None
+        and details[step.name].get("preferred_for_within_step_intervals")
+    ):
+        use_record_time = True
+        timing = _record_timing_evidence(frame, wall, step, selected, runs)
+        metadata["neware_record_timing"] = timing
+        if timing["step_disagreements"]:
+            warnings.append(
+                f"NEWARE {wall.name} and {step.name} disagree within "
+                f"{len(timing['step_disagreements'])} step occurrence(s). "
+                f"Using {step.name} for within-step timing. Raw clocks are retained."
+            )
+            return step
     if (
         step is not None
         and step.tick < selected.tick
@@ -1520,7 +1616,7 @@ def _set_record_clock(
             f"The whole-test clock uses {selected.name}."
         )
         return step
-    return selected
+    return step if step is not None and use_record_time else selected
 
 
 def _append_record_context_from_summaries(

@@ -6,6 +6,10 @@ charge/discharge test data under multi-application scenarios", Mendeley Data,
 doi:10.17632/dszd9mmd5j.1, CC BY 4.0 (Battery Data Commons bdc_000070). Headers, values and cell
 number formats are unchanged; no other rows or sheets are kept.
 
+The wall-clock jump fixture keeps records 5799 to 5805 of
+``25℃/500N/2C/Battery No.1.xls`` from the same archive, with the original
+headers, cell values and number formats.
+
 In these rows the whole-test clock (Absolute Time) has 1 s resolution: records 14936/14937 (the step
 boundary) and 14938/14939 share a second. The step clock resolves them: 14938 is 0.8 s and 14939 1.0 s
 into the discharge.
@@ -13,8 +17,10 @@ into the discharge.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 import bds
@@ -75,3 +81,44 @@ def test_an_xls_without_information_sheets_has_an_empty_source_context(read):
     context = report.metadata["source_context"]
     assert [(f["role"], f["sheets"]) for f in context["files"]] == [("main", ["record"])]
     assert context["information"] == [] and context["tables"] == [] and context["clock_offsets"] == []
+
+
+def test_step_boundary_has_wall_evidence_only(read):
+    _, report = read
+    timing = report.metadata["neware_record_timing"]
+    assert timing["within_step_time_column"] == "Record Time(h:min:s.ms)"
+    assert timing["step_disagreements"] == []
+    (boundary,) = timing["unverified_step_boundaries"]
+    assert (boundary["first_record"], boundary["last_record"]) == ("14936", "14937")
+    assert boundary["wall_interval_s"] == 0.0
+    assert (boundary["first_step_time"], boundary["last_step_time"]) == ("2:00:00.000", "0:00:00.000")
+
+
+@pytest.mark.parametrize(("strict", "format"), [(True, "csv"), (False, "parquet")])
+def test_wall_clock_jump_is_reported_and_step_time_is_used(tmp_path, strict, format):
+    source = FIXTURE.with_name("bts_record_wall_clock_jump.xls")
+    target = tmp_path / f"result.{format}"
+    report = bds.convert(
+        source, target, format=format, strict=strict, metadata={"neware_record_timing": "user value"}
+    )
+    exported = pl.read_csv(target) if format == "csv" else pl.read_parquet(target)
+    assert report.cycler == "neware" and report.validation.valid
+    assert exported["Record Index"].to_list() == list(range(5799, 5806))
+    assert exported["Test Time (s)"].to_list() == [0, 1, 2, 7, 8, 9, 10]
+    assert exported["Step Time (s)"].to_list() == list(range(2732, 2739))
+    assert exported["Source Wall Time"].to_list()[2:4] == ["2023-09-08 14:24:51", "2023-09-08 14:24:56"]
+    assert exported["Source Step Time"].to_list()[2:4] == ["0:45:34.000", "0:45:35.000"]
+    sidecar = target.with_name(f"{target.name}.conversion-report.json")
+    metadata = json.loads(sidecar.read_text(encoding="utf-8"))["metadata"]
+    timing = metadata["neware_record_timing"]
+    assert timing["wall_time_column"] == timing["test_time_column"] == "Absolute Time"
+    assert timing["within_step_time_column"] == metadata["step_capacity_check"]["time_column"]
+    assert timing["unverified_step_boundaries"] == []
+    (affected,) = timing["step_disagreements"]
+    assert affected["offset_span_s"] == 4.0
+    (jump,) = affected["interval_disagreements"]
+    assert (jump["first_record"], jump["last_record"]) == ("5801", "5802")
+    assert (jump["wall_interval_s"], jump["step_interval_s"], jump["wall_minus_step_s"]) == (5.0, 1.0, 4.0)
+    assert jump["last_wall_time"] == "2023-09-08 14:24:56"
+    assert jump["last_step_time"] == "0:45:35.000"
+    assert metadata["step_capacity_check"]["steps"][0]["timed_intervals"] == 6
