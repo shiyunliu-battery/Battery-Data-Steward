@@ -1473,15 +1473,17 @@ def _set_record_clock(
             elapsed.seconds.notna().all() and (elapsed.seconds.diff().iloc[1:] > 0).all()
         )
     tied = selected.seconds.diff().eq(0)
+    # The tie flag and the source clocks are kept for every record workbook, tied or not, so that
+    # workbooks of one layout always export the same columns.
+    frame[SOURCE_TIME_TIE] = tied
+    for source, label in (
+        (elapsed_col, "Source Elapsed Time"),
+        (step_col, "Source Step Time"),
+        (date_col, "Source Wall Time"),
+    ):
+        if source is not None:
+            frame[label] = frame[source]
     if tied.any():
-        frame[SOURCE_TIME_TIE] = tied
-        for source, label in (
-            (elapsed_col, "Source Elapsed Time"),
-            (step_col, "Source Step Time"),
-            (date_col, "Source Wall Time"),
-        ):
-            if source is not None:
-                frame[label] = frame[source]
         within = int((tied & ~boundaries).sum())
         record_id = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
         metadata["neware_timestamp_ties"] = {

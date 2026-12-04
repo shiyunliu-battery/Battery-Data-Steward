@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- NEWARE record workbooks: a step whose capacity could only be taken from counter
+  increments, because the clock left no timed interval, is reported as `counter_only`
+  instead of `counter_assisted`; a file in which no step was checked independently is
+  `counter_only`, and one in which only some were is `partial`. The file status takes
+  its weakest step: before, one counter-assisted step made the file `counter_assisted`
+  even when other steps could not be compared at all (SDSU `US06-DSSL.xlsx`: 20 of 22
+  steps; `DST-DSSL.xlsx`: 1 of 3); such files are now `partial`. A file whose steps are
+  all checked, some with counter help, stays `counter_assisted` (SDSU HPPC, UDDS). The report counts
+  `counter_only_steps`, and the read warns how many steps were not checked
+  independently (#38).
+- NEWARE record workbooks always export `Source Time Tie` and the workbook's raw clocks
+  (`Source Elapsed Time`, `Source Wall Time`, `Source Step Time`), with the tie flag false
+  when nothing ties. Before, these columns appeared only when a workbook had a tie, so
+  workbooks of one layout could export different columns (#38).
 - NEWARE record workbooks keep what the other sheets say. The `unit` and `test` cells,
   the programmed step plan, the instrument's step and cycle summaries, the event log and
   the idle records of the main workbook and of every continuation workbook are kept as

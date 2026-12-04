@@ -66,9 +66,12 @@ clock conflict stops the read.
 
 When the source clocks cannot resolve two consecutive samples, BDS keeps their
 record order and equal timestamps. `Source Time Tie` flags the later row, including
-ties at step boundaries. The standard export also preserves the available raw
-elapsed, wall and step clock columns for those workbooks. No offset or inferred
-timestamp is added. Read `neware_clock_checks`, `neware_timestamp_ties` and
+ties at step boundaries. The standard export also preserves the workbook's raw
+elapsed, wall and step clocks as `Source Elapsed Time`, `Source Wall Time` and
+`Source Step Time`. These columns are written for every record workbook, with
+`Source Time Tie` false throughout when nothing ties, so workbooks of one layout
+always export the same columns; a layout without one of the clocks has no column
+for it. No offset or inferred timestamp is added. Read `neware_clock_checks`, `neware_timestamp_ties` and
 `test_time_source` in the conversion report.
 
 The step summary's worksheet order defines its sequence. The reader checks
@@ -103,6 +106,23 @@ only the timed intervals with the corresponding portion of the instrument counte
 A whole-step summary total cannot independently validate the supplemented intervals.
 Missing counters, mixed current signs, inconsistent increments or insufficient
 coverage leave the affected intervals unassessable.
+
+Each step and the file have a status:
+
+| Status | Step | File |
+|---|---|---|
+| `checked` | every compared interval was timed and agrees | every step `checked` |
+| `counter_assisted` | timed intervals agree; some intervals used counter increments | every step checked independently, some with counter increments |
+| `counter_only` | no interval was timed: the counter increments are reported, nothing was checked independently | no step checked independently, and some are `counter_only` |
+| `partial` | some counters could not be compared | some steps checked independently; others `counter_only`, `partial` or `not_assessable` |
+| `mismatch` | a timed comparison is outside tolerance | any step `mismatch` |
+| `not_assessable` | nothing could be compared | no step could be compared |
+
+The file takes its weakest step: a file with a `counter_only` or unassessable step
+is `partial` even when its other steps needed counter increments.
+
+`checked_steps` counts the steps with at least one independently checked
+interval and `counter_only_steps` the steps with none.
 
 Some NEWARE exports label the within-step clock `Record Time(h:min:s.ms)` and
 provide a whole-second `Absolute Time`. The table keeps the fractional readings
