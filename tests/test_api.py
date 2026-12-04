@@ -750,6 +750,20 @@ def test_validate_reports_ties_and_backward_intervals_separately():
     ]
 
 
+def test_lenient_conversion_keeps_clock_errors_in_export_sidecar(tmp_path):
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "Test Time (s),Voltage (V),Current (A)\n0,3.4,0.1\n1,3.5,0.2\n0.5,3.6,0.3\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.csv"
+    report = bds.convert(source, output, strict=False, repair_policy="repair")
+    assert pl.read_csv(output)["Test Time (s)"].to_list() == [0.0, 1.0, 0.5]
+    sidecar = json.loads(output.with_suffix(".csv.conversion-report.json").read_text(encoding="utf-8"))
+    assert not report.validation.valid and not sidecar["validation"]["valid"]
+    assert sidecar["validation"]["issues"][0]["code"] == "backward-test-time"
+
+
 def test_cli_detect_and_validate(tmp_path):
     raw = tmp_path / "neware.csv"
     raw.write_text("DateTime,Voltage(V),Current(mA)\n2026-01-01 00:00:00,3.5,1000\n", encoding="utf-8")
