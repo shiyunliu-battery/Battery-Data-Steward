@@ -198,12 +198,20 @@ def read_table_with_metadata(
         )
     text, _encoding = read_text(path, (str(options["encoding"]),) if options.get("encoding") else encodings)
     lines = text.splitlines()
-    header_idx = find_biologic_mpt_header_line(text) if suffix == ".mpt" else find_header_line(text)
-    delimiter = infer_delimiter_from_lines(lines[header_idx : header_idx + 25])
-    has_header = not _looks_like_data_header_line(
+    eis_layout = _eis_text_layout(lines) if suffix != ".mpt" else None
+    if eis_layout is None:
+        header_idx = find_biologic_mpt_header_line(text) if suffix == ".mpt" else find_header_line(text)
+        delimiter = infer_delimiter_from_lines(lines[header_idx : header_idx + 25])
+    else:
+        header_idx, delimiter = eis_layout
+    has_header = eis_layout is not None or not _looks_like_data_header_line(
         lines[header_idx] if header_idx < len(lines) else "", delimiter
     )
     table_text = "\n".join(lines[header_idx:])
+    separator = delimiter
+    if eis_layout is not None and delimiter == " ":
+        separator = "\t"
+        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:])
     source = StringIO(table_text)
     metadata = {
         "source_format": suffix.lstrip(".") or "text",
@@ -215,7 +223,7 @@ def read_table_with_metadata(
     try:
         data = pl.read_csv(
             source,
-            separator=delimiter,
+            separator=separator,
             skip_rows=0,
             has_header=has_header,
             truncate_ragged_lines=True,
@@ -226,7 +234,7 @@ def read_table_with_metadata(
             source.seek(0)
             data = pl.read_csv(
                 source,
-                separator=delimiter,
+                separator=separator,
                 skip_rows=0,
                 has_header=False,
                 truncate_ragged_lines=True,
@@ -255,7 +263,7 @@ def read_table_with_metadata(
         source.seek(0)
         df = pd.read_csv(
             source,
-            sep=delimiter,
+            sep=separator,
             skiprows=0,
             header=0 if has_header else None,
             engine="python",
@@ -266,7 +274,7 @@ def read_table_with_metadata(
             source.seek(0)
             df = pd.read_csv(
                 source,
-                sep=delimiter,
+                sep=separator,
                 skiprows=0,
                 header=None,
                 engine="python",
@@ -907,6 +915,37 @@ def infer_delimiter(line: str) -> str:
     return " " if re.search(r"\S+\s+\S+", line.strip()) else ","
 
 
+def _eis_text_layout(lines: list[str]) -> tuple[int, str] | None:
+    """A named spectrum header and matching data rows outrank punctuation counts."""
+    from .eis import looks_like_eis_columns
+
+    for index, line in enumerate(lines[:200]):
+        lowered = line.lower()
+        if "freq" not in lowered:
+            continue
+        for separator in ("\t", ";", ",", "|", " "):
+            fields = _text_fields(line, separator)
+            if len(fields) < 3 or not looks_like_eis_columns(fields):
+                continue
+            subsequent = [
+                values for row in lines[index + 1 : index + 10]
+                if any(values := _text_fields(row, separator)) and values != fields
+            ][:3]
+            if subsequent and all(
+                len(values) == len(fields)
+                and any(re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?", value) for value in values)
+                for values in subsequent
+            ):
+                return index, separator
+    return None
+
+
+def _text_fields(line: str, separator: str) -> list[str]:
+    if separator == " ":
+        return line.split()
+    return [cell.strip() for cell in next(csv.reader([line], delimiter=separator))]
+
+
 def infer_delimiter_from_lines(lines: list[str]) -> str:
     candidates = [",", "\t", ";", "|", " "]
     nonempty = [line for line in lines if line.strip()][:25]
@@ -964,7 +1003,9 @@ def _looks_like_data_token(value: str) -> bool:
         return True
     if re.match(r"^-?\d+(?:[.,]\d+)?(?:e[+-]?\d+)?$", text, flags=re.IGNORECASE):
         return True
-    if re.match(r"^\d+d?\s*\d{1,2}:\d{2}:\d{2}(?:\.\d+)?$", text, flags=re.IGNORECASE):
+    if re.fullmatch(r"(?:\d+d\s*)?\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?", text, flags=re.IGNORECASE):
+        return True
+    if re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?\s*(?:m?[AVW]|m?Ohms?|Ω|°C|%)", text):
         return True
     return bool(re.match(r"^column_\d+$|^_\d+$", text, flags=re.IGNORECASE))
 

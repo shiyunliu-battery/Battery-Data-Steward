@@ -129,12 +129,16 @@ and a separate calendar clock. When these are the two source clocks and the
 recorded step boundaries and step clock are usable, BDS prioritizes
 `Record Time` for within-step calculations, including the capacity check.
 The table keeps `Step Time (s)`, `Date Time`, and both raw clocks as
-`Source Step Time` and `Source Wall Time`. `Test Time (s)` keeps the
-whole-test clock at its recorded resolution when the step clock alone cannot
-establish time across the test.
+`Source Step Time` and `Source Wall Time`. `Test Time (s)` accumulates
+the observed step-clock intervals within verified steps and the observed
+calendar intervals between steps. A step clock that does not advance while
+the calendar clock advances beyond the combined resolution is reported as
+a wall-clock fallback for that step.
 
 The JSON report's `metadata.neware_record_timing` identifies the source
-clock for each purpose. `step_disagreements` lists steps where the span of
+clock for each purpose. `analysis_interval_sources` gives the interval
+sources, and `wall_clock_fallback_steps` identifies the exceptions.
+`step_disagreements` lists steps where the span of
 the difference between the clocks exceeds their combined resolution.
 It reports the records at the extrema and identifiable interval differences,
 with the original values of both clocks and their elapsed differences.

@@ -42,10 +42,9 @@ def test_step_name_record_number_and_record_time_are_read(read):
     assert df["NEWARE Step Type"].unique(maintain_order=True).to_list() == ["搁置", "恒流放电"]
     rows = df.filter(df["record_index"].is_between(14936, 14940))
     assert rows["step_time_s"].to_list() == [7200.0, 0.0, 0.8, 1.0, 2.0]
-    # the whole-test clock keeps its recorded 1 s precision and its ties
-    assert rows["test_time_s"].to_list() == [10.0, 10.0, 11.0, 11.0, 12.0]
-    assert rows["Source Time Tie"].to_list() == [False, True, False, True, False]
-    assert report.metadata["test_time_source"] == "Absolute Time"
+    assert rows["test_time_s"].to_list() == [10.0, 10.0, 10.8, 11.0, 12.0]
+    assert rows["Source Time Tie"].to_list() == [False, True, False, False, False]
+    assert report.metadata["test_time_source"] == "BDS test_time_s"
 
 
 def test_step_name_gives_the_capacity_direction(read):
@@ -72,7 +71,7 @@ def test_capacity_check_uses_the_finer_step_clock(read):
     assert discharge["tolerance_ah"] == pytest.approx(0.0001, rel=0.05)
     assert any("Record Time(h:min:s.ms) provides finer timing" in w for w in report.warnings)
     ties = report.metadata["neware_timestamp_ties"]
-    assert (ties["within_step"], ties["at_step_boundary"]) == (1, 1)
+    assert (ties["within_step"], ties["at_step_boundary"]) == (0, 1)
     assert ties["record_column"] == "Record Number"
 
 
@@ -94,6 +93,30 @@ def test_step_boundary_has_wall_evidence_only(read):
     assert (boundary["first_step_time"], boundary["last_step_time"]) == ("2:00:00.000", "0:00:00.000")
 
 
+def test_legacy_detail_excel_serials_and_step_reset(tmp_path):
+    from openpyxl import Workbook
+
+    # Four consecutive bdc_000262 Detail records at the reset, https://doi.org/10.17632/v36y3kd8zg.1
+    path = tmp_path / "detail.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Detail_84_1_4"
+    sheet.append(["记录序号", "状态", "循环", "步次", "电流(A)", "电压(V)", "相对时间(h:min:s.ms)", "绝对时间"])
+    sheet.append([600, "搁置", 1, 1, 0, 2.9671, "0:09:59.000", 43666.41208333333])
+    sheet.append([601, "搁置", 1, 1, 0, 2.9671, "0:10:00.000", 43666.41209490741])
+    sheet.append([602, "恒流恒压充电", 1, 2, 1.4512, 3.0366, "0:00:00.000", 43666.41209490741])
+    sheet.append([603, "恒流恒压充电", 1, 2, 1.4505, 3.1259, "0:00:01.000", 43666.41210648148])
+    workbook.save(path)
+
+    df, report = bds.read_with_report(path)
+    assert df["record_index"].to_list() == [600, 601, 602, 603]
+    assert df["step_time_s"].to_list() == [599.0, 600.0, 0.0, 1.0]
+    assert df["test_time_s"].to_list() == [0.0, 1.0, 1.0, 2.0]
+    assert df["Source Wall Time"][1] == df["Source Wall Time"][2] == 43666.41209490741
+    assert df["date_time"][1] == "2019-07-20 09:53:25"
+    assert report.metadata["neware_wall_time_encoding"]["type"] == "excel_serial_date"
+
+
 @pytest.mark.parametrize(("strict", "format"), [(True, "csv"), (False, "parquet")])
 def test_wall_clock_jump_is_reported_and_step_time_is_used(tmp_path, strict, format):
     source = FIXTURE.with_name("bts_record_wall_clock_jump.xls")
@@ -104,14 +127,18 @@ def test_wall_clock_jump_is_reported_and_step_time_is_used(tmp_path, strict, for
     exported = pl.read_csv(target) if format == "csv" else pl.read_parquet(target)
     assert report.cycler == "neware" and report.validation.valid
     assert exported["Record Index"].to_list() == list(range(5799, 5806))
-    assert exported["Test Time (s)"].to_list() == [0, 1, 2, 7, 8, 9, 10]
+    assert exported["Test Time (s)"].to_list() == list(range(7))
     assert exported["Step Time (s)"].to_list() == list(range(2732, 2739))
     assert exported["Source Wall Time"].to_list()[2:4] == ["2023-09-08 14:24:51", "2023-09-08 14:24:56"]
     assert exported["Source Step Time"].to_list()[2:4] == ["0:45:34.000", "0:45:35.000"]
     sidecar = target.with_name(f"{target.name}.conversion-report.json")
     metadata = json.loads(sidecar.read_text(encoding="utf-8"))["metadata"]
     timing = metadata["neware_record_timing"]
-    assert timing["wall_time_column"] == timing["test_time_column"] == "Absolute Time"
+    assert timing["wall_time_column"] == "Absolute Time"
+    assert timing["test_time_column"] == "BDS test_time_s"
+    assert timing["analysis_interval_sources"] == {
+        "within_steps": "Record Time(h:min:s.ms)", "step_boundaries": "Absolute Time"
+    }
     assert timing["within_step_time_column"] == metadata["step_capacity_check"]["time_column"]
     assert timing["unverified_step_boundaries"] == []
     (affected,) = timing["step_disagreements"]

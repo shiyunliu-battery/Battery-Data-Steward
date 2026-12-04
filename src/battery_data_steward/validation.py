@@ -12,7 +12,6 @@ from .schema import (
     BDS_SCHEMA_VERSION,
     OPTIONAL_COLUMNS,
     REQUIRED_COLUMNS,
-    SOURCE_TIME_TIE,
     SUPPORTED_SCHEMA_VERSIONS,
 )
 
@@ -22,6 +21,7 @@ def validate(
     schema_version: str = BDS_SCHEMA_VERSION,
     strict: bool = True,
 ) -> ValidationReport:
+    """Report data integrity independently of whether the caller raises on errors."""
     issues: list[ValidationIssue] = []
     columns = list(df.columns)
 
@@ -95,24 +95,8 @@ def validate(
                     "test_time_s",
                 )
             )
-        elif _unmarked_time_reversals(df, times):
-            issues.append(
-                ValidationIssue(
-                    "error" if strict else "warning",
-                    "non-increasing-test-time",
-                    "test_time_s must be strictly increasing.",
-                    "test_time_s",
-                )
-            )
-        elif any(b == a for a, b in pairwise(times)):
-            issues.append(
-                ValidationIssue(
-                    "warning",
-                    "source-time-ties",
-                    "Equal source timestamps were retained in original record order.",
-                    "test_time_s",
-                )
-            )
+        else:
+            issues.extend(_time_order_issues(df, times))
 
     for column in OPTIONAL_COLUMNS:
         if column not in columns:
@@ -126,11 +110,35 @@ def validate(
     return ValidationReport(valid, schema_version, df.height, columns, issues)
 
 
-def _unmarked_time_reversals(df: pl.DataFrame, times: list[float]) -> bool:
-    marks = df[SOURCE_TIME_TIE].to_list() if SOURCE_TIME_TIE in df.columns else [False] * df.height
-    if len(times) != len(marks):
-        return any(b <= a for a, b in pairwise(times))
-    return any(
-        b < a or (b == a and marked is not True)
-        for (a, b), marked in zip(pairwise(times), marks[1:], strict=True)
-    )
+def _time_order_issues(df: pl.DataFrame, times: list[float]) -> list[ValidationIssue]:
+    ties = []
+    reversals = []
+    for row, (previous, current) in enumerate(pairwise(times), start=2):
+        if current == previous:
+            ties.append(row)
+        elif current < previous:
+            reversals.append(row)
+
+    out = []
+    for rows, level, code, message in (
+        (ties, "warning", "source-time-ties", "Equal timestamps were retained in original record order."),
+        (reversals, "error", "backward-test-time", "test_time_s goes backwards in original record order."),
+    ):
+        if not rows:
+            continue
+        records = df["record_index"] if "record_index" in df.columns else None
+        intervals = []
+        for row in rows[:1000]:
+            interval = {
+                "first_row": row - 1,
+                "last_row": row,
+                "first_time_s": times[row - 2],
+                "last_time_s": times[row - 1],
+            }
+            if records is not None:
+                interval.update(first_record=records[row - 2], last_record=records[row - 1])
+            intervals.append(interval)
+        out.append(ValidationIssue(level, code, message, "test_time_s", {
+            "count": len(rows), "intervals": intervals, "intervals_truncated": len(rows) > len(intervals)
+        }))
+    return out
