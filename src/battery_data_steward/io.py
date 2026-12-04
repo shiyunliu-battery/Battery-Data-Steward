@@ -202,7 +202,7 @@ def read_table_with_metadata(
     delimiter = infer_delimiter_from_lines(lines[header_idx : header_idx + 25])
     header_line = lines[header_idx] if header_idx < len(lines) else ""
     has_header = not _looks_like_data_header_line(header_line, delimiter)
-    mpt_terminal_field = suffix == ".mpt" and header_line.endswith(delimiter)
+    terminal_field = header_line.endswith(delimiter)
     table_text = "\n".join(lines[header_idx:])
     source = StringIO(table_text)
     metadata = {
@@ -234,8 +234,8 @@ def read_table_with_metadata(
                 infer_schema_length=10000,
             )
             metadata["has_header"] = False
-        if mpt_terminal_field and metadata["has_header"]:
-            data = _drop_mpt_terminal_field(data)
+        if terminal_field and metadata["has_header"]:
+            data = _drop_empty_terminal_field(data)
         metadata["raw_rows"] = data.height
         data = _drop_unit_row(data)
         before_cleaning = data.height
@@ -276,8 +276,8 @@ def read_table_with_metadata(
             )
             data = _pandas_to_polars(df)
             metadata["has_header"] = False
-        if mpt_terminal_field and metadata["has_header"]:
-            data = _drop_mpt_terminal_field(data)
+        if terminal_field and metadata["has_header"]:
+            data = _drop_empty_terminal_field(data)
         metadata["raw_rows"] = data.height
         data = _drop_unit_row(data)
         before_cleaning = data.height
@@ -294,7 +294,7 @@ def read_table_with_metadata(
         return TableReadResult(data, metadata)
 
 
-def _drop_mpt_terminal_field(data: pl.DataFrame) -> pl.DataFrame:
+def _drop_empty_terminal_field(data: pl.DataFrame) -> pl.DataFrame:
     if data.width:
         last = data.columns[-1]
         if last in ("", f"Unnamed: {data.width - 1}") and data[last].null_count() == data.height:
