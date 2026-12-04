@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- NEWARE record workbooks with a calendar clock and a separate instrument
+  `Record Time(h:min:s.ms)` retain their records when the clocks disagree within
+  a step and the step clock and boundaries are usable (#40). Capacity integration
+  prioritizes the measured step clock. The table preserves both raw clocks.
+  `neware_record_timing` in the JSON report identifies the timing sources,
+  affected record pairs and unverified step transitions.
+
 - NEWARE record workbooks: a step whose capacity could only be taken from counter
   increments, because the clock left no timed interval, is reported as `counter_only`
   instead of `counter_assisted`; a file in which no step was checked independently is

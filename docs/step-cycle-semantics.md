@@ -124,17 +124,29 @@ is `partial` even when its other steps needed counter increments.
 `checked_steps` counts the steps with at least one independently checked
 interval and `counter_only_steps` the steps with none.
 
-Some NEWARE exports label the within-step clock `Record Time(h:min:s.ms)` and
-provide a whole-second `Absolute Time`. The table keeps the fractional readings
-in `Step Time (s)` and the recorded whole-test clock in `Test Time (s)` when the
-workbook does not establish fractional times across step boundaries. If the
-finer clock agrees within steps and resolves the within-step ties, the capacity
-check integrates the finer measured intervals. `step_capacity_check.time_column`
-identifies the source clock used for that comparison.
+Some NEWARE record exports provide `Record Time(h:min:s.ms)` within each step
+and a separate calendar clock. When these are the two source clocks and the
+recorded step boundaries and step clock are usable, BDS prioritizes
+`Record Time` for within-step calculations, including the capacity check.
+The table keeps `Step Time (s)`, `Date Time`, and both raw clocks as
+`Source Step Time` and `Source Wall Time`. `Test Time (s)` keeps the
+whole-test clock at its recorded resolution when the step clock alone cannot
+establish time across the test.
+
+The JSON report's `metadata.neware_record_timing` identifies the source
+clock for each purpose. `step_disagreements` lists steps where the span of
+the difference between the clocks exceeds their combined resolution.
+It reports the records at the extrema and identifiable interval differences,
+with the original values of both clocks and their elapsed differences.
+`unverified_step_boundaries` lists transitions whose only whole-test clock
+is the calendar clock, with the recorded calendar interval and both source
+readings. These boundaries have no independently verified interval.
+`step_capacity_check.time_column` identifies the clock used for that check.
 
 A capacity difference beyond tolerance flags the affected step as `mismatch`
 in both modes. All records remain available. Unresolved clock contradictions
-still stop both modes, including when the input format is detected automatically.
+still stop both modes when the reader cannot establish usable times for the
+recorded layout, including with automatic format detection.
 
 NEWARE record-workbook conversions write a JSON conversion report alongside
 the table by default, for example `output.parquet.conversion-report.json`.
