@@ -24,8 +24,10 @@ from .neware_capacity import capacity_quanta, check_step_capacity, xls_capacity_
 from .neware_clocks import RecordClock, reconcile_record_clocks
 from .neware_context import ClockReference, read_neware_source_context, workbook_labels
 
-_STEP_TYPE_COLUMNS = ("Step Type", "Status", "Step Name")
+_STEP_TYPE_COLUMNS = ("Step Type", "Status", "Step Name", "状态")
 _RECORD_TIME_COLUMN = "Record Time(h:min:s.ms)"
+_DETAIL_RELATIVE_TIME = "相对时间(h:min:s.ms)"
+_DETAIL_ABSOLUTE_TIME = "绝对时间"
 
 
 class NewareAdapter(GenericAdapter):
@@ -84,6 +86,7 @@ class NewareAdapter(GenericAdapter):
             "StepTime(s)",
             "Step Time(s)",
             "时间(s)",
+            _DETAIL_RELATIVE_TIME,
         ),
         "voltage_v": ("Voltage(V)", "Voltage (V)", "Vol(V)", "Voltage", "Channel Voltage", "电压(V)"),
         "current_a": (
@@ -103,8 +106,8 @@ class NewareAdapter(GenericAdapter):
             "电流(A)",
             "电流(mA)",
         ),
-        "cycle_index": ("Cycle ID", "Cycle", "Cycle Index", "循环号"),
-        "step_index": ("Step ID", "Step", "Step Index", "工步号"),
+        "cycle_index": ("Cycle ID", "Cycle", "Cycle Index", "循环号", "循环"),
+        "step_index": ("Step ID", "Step", "Step Index", "工步号", "步次"),
         "record_index": (
             "DataPoint",
             "Data Point",
@@ -113,6 +116,7 @@ class NewareAdapter(GenericAdapter):
             "Record Index",
             "Data serial number",
             "Record Number",
+            "记录序号",
         ),
         "date_time": (
             "Realtime",
@@ -122,6 +126,7 @@ class NewareAdapter(GenericAdapter):
             "Date",
             "Date(h:min:s.ms)",
             "记录时间",
+            _DETAIL_ABSOLUTE_TIME,
         ),
         "ambient_temperature_deg_c": (
             "Temperature(C)",
@@ -486,6 +491,7 @@ class NewareAdapter(GenericAdapter):
             "Step Type": "NEWARE Step Type",
             "NEWARE Step Type": "NEWARE Step Type",
             "Step Name": "NEWARE Step Type",
+            "状态": "NEWARE Step Type",
             SOURCE_TIME_TIE: SOURCE_TIME_TIE,
             "Source Elapsed Time": "Source Elapsed Time",
             "Source Step Time": "Source Step Time",
@@ -629,6 +635,12 @@ def _read_neware_detail_workbook(
     metadata.update(aux_metadata)
     if aux_tables:
         combined = _merge_auxiliary_tables(combined, aux_tables, pd)
+
+    if {_DETAIL_RELATIVE_TIME, _DETAIL_ABSOLUTE_TIME, "记录序号", "步次"}.issubset(combined.columns):
+        epoch = getattr(workbook.book, "epoch", None)
+        if epoch is None and workbook.engine == "xlrd":
+            epoch = datetime(1904, 1, 1) if workbook.book.datemode == 1 else datetime(1899, 12, 30)
+        _set_record_clock(combined, [], pd, metadata, warnings, excel_epoch=epoch)
 
     return _pandas_to_polars_frame(combined, pd), metadata, warnings
 
@@ -1502,6 +1514,8 @@ def _set_record_clock(
     pd: Any,
     metadata: dict[str, Any],
     warnings: list[str],
+    *,
+    excel_epoch: datetime | None = None,
 ) -> RecordClock:
     elapsed_col = _first_existing(frame.columns, NewareAdapter.column_aliases["test_time_s"][1:])
     step_col = _first_existing(frame.columns, NewareAdapter.column_aliases["step_time_s"])
@@ -1515,8 +1529,22 @@ def _set_record_clock(
 
     elapsed, step = duration_clock(elapsed_col), duration_clock(step_col)
     wall = None
+    parsed_source = None
     if date_col is not None:
-        dates = pd.to_datetime(frame[date_col], errors="coerce", format="mixed")
+        values = frame[date_col]
+        if excel_epoch is not None and pd.api.types.is_numeric_dtype(values):
+            from xlrd.xldate import xldate_as_datetime
+
+            datemode = int(excel_epoch.year == 1904)
+            parsed_source = values.map(
+                lambda value: xldate_as_datetime(value, datemode) if pd.notna(value) else pd.NaT
+            )
+            values = parsed_source
+            metadata["neware_wall_time_encoding"] = {
+                "type": "excel_serial_date",
+                "epoch": excel_epoch.date().isoformat(),
+            }
+        dates = pd.to_datetime(values, errors="coerce", format="mixed")
         metadata["absolute_time_monotonic"] = _datetime_series_non_decreasing(dates)
         seconds = (dates - dates.iloc[0]).dt.total_seconds()
         wall = RecordClock(date_col, seconds, _clock_tick(seconds, frame[date_col]))
@@ -1525,12 +1553,12 @@ def _set_record_clock(
         _first_existing(frame.columns, aliases)
         for aliases in (
             ("__bds_step_row",),
-            ("Step Index", "Step ID", "Step"),
+            NewareAdapter.column_aliases["step_index"],
             ("Step Number",),
             _STEP_TYPE_COLUMNS,
         )
     ]
-    cycle = _first_existing(frame.columns, ("Cycle Index", "Cycle ID", "Cycle"))
+    cycle = _first_existing(frame.columns, NewareAdapter.column_aliases["cycle_index"])
     for name in [*step_identifiers, cycle]:
         if name:
             identity = frame[name]
@@ -1540,7 +1568,7 @@ def _set_record_clock(
     by_run = {int(runs.iloc[item["first_row"]]): item["duration_s"] for item in durations}
     prefer_record_time = (
         step_col is not None
-        and step_col == _first_existing(frame.columns, (_RECORD_TIME_COLUMN,))
+        and step_col == _first_existing(frame.columns, (_RECORD_TIME_COLUMN, _DETAIL_RELATIVE_TIME))
         and any(name is not None and frame[name].notna().all() for name in step_identifiers)
     )
     selected, clock_warnings, details = reconcile_record_clocks(
@@ -1552,7 +1580,36 @@ def _set_record_clock(
         metadata["total_time_strictly_increasing"] = bool(
             elapsed.seconds.notna().all() and (elapsed.seconds.diff().iloc[1:] > 0).all()
         )
-    tied = selected.seconds.diff().eq(0)
+    analysis = selected
+    use_record_time = (
+        wall is not None
+        and step is not None
+        and details[step.name].get("preferred_for_within_step_intervals")
+    )
+    if use_record_time and step is not None and wall is not None:
+        step_delta = step.seconds.diff()
+        wall_delta = wall.seconds.diff()
+        useful_step = step_delta.where(~boundaries).groupby(runs).transform("max").gt(0)
+        wall_span = wall.seconds.groupby(runs).transform("max") - wall.seconds.groupby(runs).transform("min")
+        use_step = ~boundaries & (useful_step | wall_span.le(wall.tick + step.tick))
+        analysis = RecordClock(
+            "BDS test_time_s",
+            step_delta.where(use_step, wall_delta).fillna(0).cumsum(),
+            min(step.tick, wall.tick),
+        )
+        timing = _record_timing_evidence(frame, wall, step, analysis, runs)
+        timing["analysis_interval_sources"] = {"within_steps": step.name, "step_boundaries": wall.name}
+        wall_fallback = ~boundaries & ~use_step
+        record_id = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
+        timing["wall_clock_fallback_steps"] = [
+            _record_span(frame, group.index[0] - 1, group.index[-1], record_id)
+            for _, group in runs[wall_fallback].groupby(runs, sort=False)
+        ]
+        metadata["neware_record_timing"] = timing
+        warnings.append(
+            f"NEWARE {step.name} provides finer timing within steps; {wall.name} provides observed boundary intervals."
+        )
+    tied = analysis.seconds.diff().eq(0)
     # The tie flag and the source clocks are kept for every record workbook, tied or not, so that
     # workbooks of one layout always export the same columns.
     frame[SOURCE_TIME_TIE] = tied
@@ -1563,47 +1620,33 @@ def _set_record_clock(
     ):
         if source is not None:
             frame[label] = frame[source]
+    if parsed_source is not None and date_col is not None:
+        frame[date_col] = parsed_source
     if tied.any():
         within = int((tied & ~boundaries).sum())
         record_id = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
         metadata["neware_timestamp_ties"] = {
             "within_step": within,
             "at_step_boundary": int(tied.sum()) - within,
-            "clock_resolution_s": selected.tick,
+            "clock_resolution_s": analysis.tick,
             "row_flag": SOURCE_TIME_TIE,
             "record_column": record_id,
             "pairs": [
                 {
                     **_record_span(frame, i - 1, i, record_id),
                     "at_step_boundary": bool(boundaries.iloc[i]),
-                    "elapsed_s": float(selected.seconds.iloc[i]),
+                    "elapsed_s": float(analysis.seconds.iloc[i]),
                 }
                 for i in range(1, len(tied))
                 if tied.iloc[i]
             ],
         }
         warnings.append(
-            f"NEWARE {selected.name}: retained {int(tied.sum())} equal source timestamps in record order."
+            f"NEWARE {analysis.name}: retained {int(tied.sum())} equal analysis timestamps in record order."
         )
-    metadata.update(test_time_source=selected.name, test_time_duplicate_timestamps_adjusted=False)
-    if selected is not elapsed:
-        frame["BDS test_time_s"] = selected.seconds
-    use_record_time = False
-    if (
-        wall is not None
-        and step is not None
-        and details[step.name].get("preferred_for_within_step_intervals")
-    ):
-        use_record_time = True
-        timing = _record_timing_evidence(frame, wall, step, selected, runs)
-        metadata["neware_record_timing"] = timing
-        if timing["step_disagreements"]:
-            warnings.append(
-                f"NEWARE {wall.name} and {step.name} disagree within "
-                f"{len(timing['step_disagreements'])} step occurrence(s). "
-                f"Using {step.name} for within-step timing. Raw clocks are retained."
-            )
-            return step
+    metadata.update(test_time_source=analysis.name, test_time_duplicate_timestamps_adjusted=False)
+    if analysis is not elapsed:
+        frame["BDS test_time_s"] = analysis.seconds
     if (
         step is not None
         and step.tick < selected.tick

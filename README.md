@@ -211,8 +211,8 @@ df = bds.read(
 Use `current_sign="preserve"` when downstream analysis should keep the raw
 charge/discharge sign convention from the instrument. Use
 `repair_policy="repair"` when the pipeline accepts documented normalizations
-such as shifting elapsed test time to start at zero or sorting non-monotonic time
-values.
+such as shifting elapsed test time to start at zero. BDS retains tied and
+backward timestamps in record order and reports both in validation.
 
 When a fixed sampling interval is detected, BDS reports missing time points by
 default (`time_sampling_policy="warn"`) without inserting rows. Explicitly set

@@ -19,7 +19,10 @@ Common validation issue codes include:
 | `null-required-values` | A required column contains nulls. | Inspect the source rows and repair policy. |
 | `non-numeric-required` | A required numeric column has non-numeric values. | Check header-row detection and decimal formatting. |
 | `non-finite-required` | A required numeric column contains NaN or infinity. | Remove or repair invalid rows before analysis. |
-| `non-increasing-test-time` | `test_time_s` is not strictly increasing. | Use `repair_policy="repair"` only if shifting or sorting is scientifically acceptable. |
+| `source-time-ties` | Adjacent timestamps are equal. BDS retains the source order and reports the affected intervals. | Use clock-resolution evidence before interpreting an elapsed interval across the tie. |
+| `backward-test-time` | `test_time_s` goes backwards. The report remains invalid in lenient mode, which can return the table for inspection. | Verify the original clock and identify separate runs before doing time-based calculations. |
+
+Conversions with either clock-order finding write a JSON conversion report beside the output.
 | `source-time-ties` | Equal source timestamps are marked in `Source Time Tie` and kept in record order. | Use the NEWARE conversion report to locate intervals with unresolved timing. |
 | `missing-sample-timepoints` | A regular `test_time_s` grid has one or more missing sample points. | Review `metadata["time_sampling"]`; use `time_sampling_policy="warn"` to avoid interpolation or set the expected interval explicitly. |
 | `missing-optional-column` | Optional metadata or measurement columns are absent. | Informational for audits; not a quality-score penalty. |

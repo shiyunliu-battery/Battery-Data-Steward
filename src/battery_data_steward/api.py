@@ -768,7 +768,9 @@ _SOURCE_EVIDENCE_KEYS = (
 
 
 def _has_source_evidence(report: ConversionReport) -> bool:
-    return any(key in report.metadata for key in _SOURCE_EVIDENCE_KEYS)
+    return any(key in report.metadata for key in _SOURCE_EVIDENCE_KEYS) or any(
+        issue.code in {"source-time-ties", "backward-test-time"} for issue in report.validation.issues
+    )
 
 
 def _apply_conversion_user_metadata(report: ConversionReport, user_metadata: dict[str, Any]) -> None:
