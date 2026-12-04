@@ -51,6 +51,19 @@ def test_public_fixture_converts_and_validates(fixture_dir: Path, case: dict):
     assert df["test_time_s"].to_list()[0] == pytest.approx(case["expected_first_time"])
 
 
+def test_ec_lab_capacity_column_does_not_hide_cycling_data():
+    # Header and first 20 records of the 5 °C pseudo-OCV EC-Lab export
+    # 050822_0955_BUGE190_5deg_CCCV_long_06_MB_C01.mpt in the public dataset
+    # https://doi.org/10.57745/R9Y6UR (bdc_000007, Etalab 2.0).
+    source = FIXTURE_ROOT / "biologic" / "bugesamsung-cccv.mpt"
+    assert bds.detect_kind(source).kind == "timeseries"
+    rows, report = bds.read_with_report(source, keep_raw=True)
+    assert rows.height == 20
+    assert report.cycler == "biologic" and report.validation.valid
+    assert "" not in report.metadata["raw_columns"]
+    assert "raw:" not in rows.columns
+
+
 def test_fixture_cli_convert_writes_report(tmp_path):
     source = FIXTURE_ROOT / "neware" / "flat.csv"
     output = tmp_path / "neware.bdf.csv"

@@ -193,10 +193,7 @@ def _looks_like_unsupported_table(columns: list[str]) -> bool:
     if any(marker.replace(" ", "") in slug_text for marker in UNSUPPORTED_COLUMN_MARKERS):
         return True
     has_capacity = "capacity" in slug_text or "cap" in slug_text
-    has_voltage = "voltage" in slug_text or "volt" in slug_text
-    has_current = "current" in slug_text or "amp" in slug_text
-    has_time = "time" in slug_text or "date" in slug_text
-    return has_capacity and not (has_voltage and has_current and has_time)
+    return has_capacity and not _looks_like_timeseries(columns)
 
 
 def _slug(value: str) -> str:
