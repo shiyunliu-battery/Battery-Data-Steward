@@ -57,9 +57,11 @@ def test_ec_lab_capacity_column_does_not_hide_cycling_data():
     # https://doi.org/10.57745/R9Y6UR (bdc_000007, Etalab 2.0).
     source = FIXTURE_ROOT / "biologic" / "bugesamsung-cccv.mpt"
     assert bds.detect_kind(source).kind == "timeseries"
-    rows, report = bds.read_with_report(source)
+    rows, report = bds.read_with_report(source, keep_raw=True)
     assert rows.height == 20
     assert report.cycler == "biologic" and report.validation.valid
+    assert "" not in report.metadata["raw_columns"]
+    assert "raw:" not in rows.columns
 
 
 def test_fixture_cli_convert_writes_report(tmp_path):
