@@ -731,12 +731,14 @@ def test_validate_rejects_non_finite_test_time():
 
 def test_validate_reports_ties_and_backward_intervals_separately():
     report = validate(
-        pl.DataFrame({
-            "test_time_s": [1.0, 1.0, 0.5],
-            "voltage_v": [3.4, 3.5, 3.6],
-            "current_a": [0.1, 0.2, 0.3],
-            "record_index": [11, 12, 13],
-        }),
+        pl.DataFrame(
+            {
+                "test_time_s": [1.0, 1.0, 0.5],
+                "voltage_v": [3.4, 3.5, 3.6],
+                "current_a": [0.1, 0.2, 0.3],
+                "record_index": [11, 12, 13],
+            }
+        ),
         strict=False,
     )
 
@@ -745,8 +747,14 @@ def test_validate_reports_ties_and_backward_intervals_separately():
     backwards = next(issue for issue in report.issues if issue.code == "backward-test-time")
     assert ties.level == "warning" and ties.details["count"] == 1
     assert backwards.level == "error" and backwards.details["intervals"] == [
-        {"first_row": 2, "last_row": 3, "first_record": 12, "last_record": 13,
-         "first_time_s": 1.0, "last_time_s": 0.5}
+        {
+            "first_row": 2,
+            "last_row": 3,
+            "first_record": 12,
+            "last_record": 13,
+            "first_time_s": 1.0,
+            "last_time_s": 0.5,
+        }
     ]
 
 

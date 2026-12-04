@@ -250,8 +250,7 @@ def repair_bds_frame(df: pl.DataFrame, *, policy: str = "warn") -> tuple[pl.Data
         return df, _repair_operations(df)
 
     original_times = [
-        t for t in df["test_time_s"].cast(pl.Float64, strict=False).drop_nulls().to_list()
-        if math.isfinite(t)
+        t for t in df["test_time_s"].cast(pl.Float64, strict=False).drop_nulls().to_list() if math.isfinite(t)
     ]
     if any(after < before for before, after in pairwise(original_times)):
         return df, ["Backward test times were retained in source order for validation."]
@@ -459,9 +458,7 @@ def _convert_column(
 
 _ISO_CALENDAR_CLOCK = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}")
 _COMMA_CLOCK = re.compile(r"^\d{1,2}:\d{2}:\d{2},\d{1,6}$")
-_EMBEDDED_MEASUREMENT = re.compile(
-    r"(?P<value>[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)\s*(?P<unit>m?[AV])"
-)
+_EMBEDDED_MEASUREMENT = re.compile(r"(?P<value>[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)\s*(?P<unit>m?[AV])")
 
 
 def _wall_clock_source(raw: pl.DataFrame, profile: dict[str, list[str]]) -> str | None:
@@ -469,7 +466,9 @@ def _wall_clock_source(raw: pl.DataFrame, profile: dict[str, list[str]]) -> str 
     elapsed = _find_column(raw.columns, tuple(profile.get("test_time_s", ())))
     if wall is not None:
         if wall == elapsed:
-            raise ConversionError("A profile cannot declare the same column as both date_time and elapsed time.")
+            raise ConversionError(
+                "A profile cannot declare the same column as both date_time and elapsed time."
+            )
         return wall
     clock = _find_column(raw.columns, ("time",))
     if clock is None or clock == elapsed:

@@ -138,7 +138,17 @@ def _time_order_issues(df: pl.DataFrame, times: list[float]) -> list[ValidationI
             if records is not None:
                 interval.update(first_record=records[row - 2], last_record=records[row - 1])
             intervals.append(interval)
-        out.append(ValidationIssue(level, code, message, "test_time_s", {
-            "count": len(rows), "intervals": intervals, "intervals_truncated": len(rows) > len(intervals)
-        }))
+        out.append(
+            ValidationIssue(
+                level,
+                code,
+                message,
+                "test_time_s",
+                {
+                    "count": len(rows),
+                    "intervals": intervals,
+                    "intervals_truncated": len(rows) > len(intervals),
+                },
+            )
+        )
     return out

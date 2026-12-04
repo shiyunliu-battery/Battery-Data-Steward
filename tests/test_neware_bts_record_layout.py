@@ -101,7 +101,9 @@ def test_legacy_detail_excel_serials_and_step_reset(tmp_path):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Detail_84_1_4"
-    sheet.append(["记录序号", "状态", "循环", "步次", "电流(A)", "电压(V)", "相对时间(h:min:s.ms)", "绝对时间"])
+    sheet.append(
+        ["记录序号", "状态", "循环", "步次", "电流(A)", "电压(V)", "相对时间(h:min:s.ms)", "绝对时间"]
+    )
     sheet.append([600, "搁置", 1, 1, 0, 2.9671, "0:09:59.000", 43666.41208333333])
     sheet.append([601, "搁置", 1, 1, 0, 2.9671, "0:10:00.000", 43666.41209490741])
     sheet.append([602, "恒流恒压充电", 1, 2, 1.4512, 3.0366, "0:00:00.000", 43666.41209490741])
@@ -137,7 +139,8 @@ def test_wall_clock_jump_is_reported_and_step_time_is_used(tmp_path, strict, for
     assert timing["wall_time_column"] == "Absolute Time"
     assert timing["test_time_column"] == "BDS test_time_s"
     assert timing["analysis_interval_sources"] == {
-        "within_steps": "Record Time(h:min:s.ms)", "step_boundaries": "Absolute Time"
+        "within_steps": "Record Time(h:min:s.ms)",
+        "step_boundaries": "Absolute Time",
     }
     assert timing["within_step_time_column"] == metadata["step_capacity_check"]["time_column"]
     assert timing["unverified_step_boundaries"] == []

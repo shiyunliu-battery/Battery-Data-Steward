@@ -928,7 +928,8 @@ def _eis_text_layout(lines: list[str]) -> tuple[int, str] | None:
             if len(fields) < 3 or not looks_like_eis_columns(fields):
                 continue
             subsequent = [
-                values for row in lines[index + 1 : index + 10]
+                values
+                for row in lines[index + 1 : index + 10]
                 if any(values := _text_fields(row, separator)) and values != fields
             ][:3]
             if subsequent and all(

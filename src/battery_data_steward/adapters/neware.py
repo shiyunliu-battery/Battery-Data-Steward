@@ -1541,7 +1541,8 @@ def _set_record_clock(
             )
             values = parsed_source
             metadata["neware_wall_time_encoding"] = {
-                "type": "excel_serial_date", "epoch": excel_epoch.date().isoformat()
+                "type": "excel_serial_date",
+                "epoch": excel_epoch.date().isoformat(),
             }
         dates = pd.to_datetime(values, errors="coerce", format="mixed")
         metadata["absolute_time_monotonic"] = _datetime_series_non_decreasing(dates)
