@@ -1,0 +1,24 @@
+File.......:   - APR,16.2024
+
+System.....:
+Potential..:  3.6795V
+Current....:  -2.1077uA, Ampl: 6.2mA
+Temperature:  49.2+-0.0C
+Time.......:  12:57:49 - 14:30:45
+Comment....:
+
+
+
+(area/cm^2):
+
+Impedance samples
+
+Lines:   91
+Columns: 7
+
+Number   Frequency/Hz   impedance_R/Ohm   impedance_I/Ohm   Significance   Time/s    Voltage/V   Current/A
+   1      1.0000e+03       2.3833e-01       -4.6085e-02        1.000           0.0     3.6810    -2.116e-06
+   2      1.2589e+03       2.3142e-01       -4.3763e-02        1.000           2.6     3.6810    -2.116e-06
+   3      1.5849e+03       2.2492e-01       -4.1325e-02        1.000           3.5     3.6810    -2.116e-06
+   4      1.9953e+03       2.1897e-01       -3.8655e-02        1.000           4.6     3.6810    -2.116e-06
+   5      2.5119e+03       2.1314e-01       -3.6203e-02        1.000           5.5     3.6810    -2.116e-06

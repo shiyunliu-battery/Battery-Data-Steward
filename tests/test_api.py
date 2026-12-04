@@ -59,7 +59,7 @@ def test_neware_multisection_file(tmp_path):
     df, report = bds.read_with_report(raw, cycler="neware", repair_policy="repair")
 
     assert df.height == 3
-    assert df["test_time_s"].to_list() == [0.0, 10.0, 10.000001]
+    assert df["test_time_s"].to_list() == [0.0, 10.0, 10.0]
     assert "internal_resistance_ohm" in df.columns
     assert any("step time" in warning.lower() for warning in report.warnings)
 
@@ -462,17 +462,17 @@ def test_repair_policy_warn_does_not_modify_duplicate_times(tmp_path):
 
     assert df["test_time_s"].to_list() == [5.0, 5.0]
     assert any("Would shift test_time_s" in warning for warning in report.warnings)
-    assert any("Would offset duplicate" in warning for warning in report.warnings)
+    assert any(issue.code == "source-time-ties" for issue in report.validation.issues)
     assert report.metadata["repair_policy"] == "warn"
 
 
-def test_repair_policy_repair_modifies_duplicate_times(tmp_path):
+def test_repair_policy_repair_keeps_duplicate_intervals(tmp_path):
     raw = tmp_path / "generic.csv"
     raw.write_text("Test Time (s),Voltage (V),Current (A)\n5,3.4,0.1\n5,3.5,0.2\n", encoding="utf-8")
 
     df = bds.read(raw, cycler="generic", repair_policy="repair")
 
-    assert df["test_time_s"].to_list() == [0.0, 0.000001]
+    assert df["test_time_s"].to_list() == [0.0, 0.0]
 
 
 def test_dataset_index_neware_excel_style_time_column(tmp_path):
@@ -729,16 +729,47 @@ def test_validate_rejects_non_finite_test_time():
     )
 
 
-def test_validate_non_strict_downgrades_non_increasing_time():
+def test_validate_reports_ties_and_backward_intervals_separately():
     report = validate(
-        pl.DataFrame({"test_time_s": [0.0, 0.0], "voltage_v": [3.4, 3.5], "current_a": [0.1, 0.2]}),
+        pl.DataFrame(
+            {
+                "test_time_s": [1.0, 1.0, 0.5],
+                "voltage_v": [3.4, 3.5, 3.6],
+                "current_a": [0.1, 0.2, 0.3],
+                "record_index": [11, 12, 13],
+            }
+        ),
         strict=False,
     )
 
-    assert report.valid
-    assert any(
-        issue.code == "non-increasing-test-time" and issue.level == "warning" for issue in report.issues
+    assert not report.valid
+    ties = next(issue for issue in report.issues if issue.code == "source-time-ties")
+    backwards = next(issue for issue in report.issues if issue.code == "backward-test-time")
+    assert ties.level == "warning" and ties.details["count"] == 1
+    assert backwards.level == "error" and backwards.details["intervals"] == [
+        {
+            "first_row": 2,
+            "last_row": 3,
+            "first_record": 12,
+            "last_record": 13,
+            "first_time_s": 1.0,
+            "last_time_s": 0.5,
+        }
+    ]
+
+
+def test_lenient_conversion_keeps_clock_errors_in_export_sidecar(tmp_path):
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "Test Time (s),Voltage (V),Current (A)\n0,3.4,0.1\n1,3.5,0.2\n0.5,3.6,0.3\n",
+        encoding="utf-8",
     )
+    output = tmp_path / "output.csv"
+    report = bds.convert(source, output, strict=False, repair_policy="repair")
+    assert pl.read_csv(output)["Test Time (s)"].to_list() == [0.0, 1.0, 0.5]
+    sidecar = json.loads(output.with_suffix(".csv.conversion-report.json").read_text(encoding="utf-8"))
+    assert not report.validation.valid and not sidecar["validation"]["valid"]
+    assert sidecar["validation"]["issues"][0]["code"] == "backward-test-time"
 
 
 def test_cli_detect_and_validate(tmp_path):

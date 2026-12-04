@@ -20,13 +20,11 @@ from ..schema import (
     CANONICAL_COLUMNS,
     LABEL_TO_SPEC,
     REQUIRED_COLUMNS,
-    SOURCE_TIME_TIE,
     aliases_for,
     canonical_label_for,
     symbol_label,
     symbol_unit,
 )
-from ..validation import _unmarked_time_reversals
 
 VALID_CURRENT_SIGN = {"preserve", "discharge-positive", "charge-positive"}
 VALID_REPAIR_POLICY = {"none", "warn", "repair"}
@@ -65,6 +63,9 @@ def normalize_raw_frame(
     raw = _clean_raw_columns(raw)
     aliases = _canonicalize_alias_map(aliases or {})
     profile_map = profile_column_map(profile or {})
+    wall_source = _wall_clock_source(raw, profile_map)
+    if wall_source is not None:
+        aliases["date_time"] = (wall_source, *aliases.get("date_time", ()))
     state = NormalizationState(warnings=[], provenance=[], used_columns=set())
     output: dict[str, pl.Series] = {}
     date_order, date_order_record = _resolve_date_order(
@@ -74,11 +75,22 @@ def normalize_raw_frame(
     for spec in CANONICAL_COLUMNS:
         label = spec.label
         candidates = tuple(profile_map.get(label, ())) + tuple(aliases.get(label, ())) + aliases_for(label)
-        source = _find_column(raw.columns, candidates)
+        available = raw.columns
+        if label == "test_time_s" and wall_source is not None:
+            available = [column for column in available if column != wall_source]
+        source = _find_column(available, candidates)
         if source is None and spec.unit == "degC":
             source = _find_kelvin_column(raw.columns, candidates, state.used_columns)
         if source is None:
-            source = _find_symbol_column(raw.columns, label, state.used_columns)
+            source = _find_symbol_column(available, label, state.used_columns)
+        embedded_unit = None
+        if source is None and label in {"voltage_v", "current_a"}:
+            actual_header = "U actual" if label == "voltage_v" else "I actual"
+            actual = _find_column(raw.columns, (actual_header,))
+            if actual is not None:
+                embedded_unit = _measurement_unit(raw[actual], spec.unit)
+                if embedded_unit is not None:
+                    source = actual
         if source is None:
             continue
         series, source_unit, transform = _convert_column(
@@ -87,6 +99,7 @@ def normalize_raw_frame(
             label,
             date_order=date_order,
             decimal_separator=decimal_separator,
+            embedded_unit=embedded_unit,
         )
         if source_unit is None and symbol_label(source) == label:
             source_unit = symbol_unit(source)  # t_s, I_exp_A: the unit after the last underscore
@@ -236,6 +249,12 @@ def repair_bds_frame(df: pl.DataFrame, *, policy: str = "warn") -> tuple[pl.Data
     if policy == "warn":
         return df, _repair_operations(df)
 
+    original_times = [
+        t for t in df["test_time_s"].cast(pl.Float64, strict=False).drop_nulls().to_list() if math.isfinite(t)
+    ]
+    if any(after < before for before, after in pairwise(original_times)):
+        return df, ["Backward test times were retained in source order for validation."]
+
     before = df.height
     required_present = [c for c in REQUIRED_COLUMNS if c in df.columns]
     if required_present:
@@ -248,8 +267,8 @@ def repair_bds_frame(df: pl.DataFrame, *, policy: str = "warn") -> tuple[pl.Data
     if df.is_empty():
         return df, warnings
 
-    times = df["test_time_s"].cast(pl.Float64, strict=False).to_list()
-    if any(t is not None and not math.isfinite(float(t)) for t in times):
+    raw_times = df["test_time_s"].cast(pl.Float64, strict=False).to_list()
+    if any(t is not None and not math.isfinite(float(t)) for t in raw_times):
         warnings.append("Non-finite test times were set to null before repair.")
         df = df.with_columns(
             pl.when(pl.col("test_time_s").is_finite())
@@ -257,11 +276,6 @@ def repair_bds_frame(df: pl.DataFrame, *, policy: str = "warn") -> tuple[pl.Data
             .otherwise(None)
             .alias("test_time_s")
         ).drop_nulls("test_time_s")
-
-    times = [float(t) for t in df["test_time_s"].to_list()]
-    if times != sorted(times):
-        df = df.sort("test_time_s")
-        warnings.append("Rows were sorted by test_time_s.")
 
     times = [float(t) for t in df["test_time_s"].to_list()]
     if not times:
@@ -272,20 +286,6 @@ def repair_bds_frame(df: pl.DataFrame, *, policy: str = "warn") -> tuple[pl.Data
         warnings.append("test_time_s was shifted to start at 0.")
         times = [float(t) for t in df["test_time_s"].to_list()]
 
-    adjusted = []
-    previous = -math.inf
-    changed = False
-    marks = df[SOURCE_TIME_TIE].to_list() if SOURCE_TIME_TIE in df.columns else [False] * df.height
-    for value, marked in zip(times, marks, strict=True):
-        new_value = value
-        if new_value < previous or (new_value == previous and marked is not True):
-            new_value = previous + 1e-6
-            changed = True
-        adjusted.append(new_value)
-        previous = new_value
-    if changed:
-        df = df.with_columns(pl.Series("test_time_s", adjusted))
-        warnings.append("Duplicate or non-increasing test times were offset by 1e-6 s.")
     return df, warnings
 
 
@@ -403,6 +403,7 @@ def _convert_column(
     *,
     date_order: str | None = None,
     decimal_separator: str | None = None,
+    embedded_unit: str | None = None,
 ) -> tuple[pl.Series, str | None, str | None]:
     unit = _source_unit(source)
     target_unit = LABEL_TO_SPEC[label].unit
@@ -423,12 +424,25 @@ def _convert_column(
         return pl.Series(series.name, parsed, dtype=pl.Float64), unit, "parsed UTC timestamp"
     if label in {"date_time"}:
         return _string_series(series), unit, "string"
+    if embedded_unit is not None:
+        matches = [_EMBEDDED_MEASUREMENT.fullmatch(str(v).strip()) for v in series.to_list()]
+        values = [m["value"] if m else None for m in matches]
+        # A non-grouping fractional width supplies evidence for decimal commas.
+        if decimal_separator is None and any(re.search(r",\d{1,2}$", v or "") for v in values):
+            decimal_separator = ","
+        factor = _unit_factor(embedded_unit, target_unit)
+        numeric = _float_series(pl.Series(series.name, values), decimal_separator=decimal_separator)
+        return numeric * factor, embedded_unit, f"units read from values; conversion x{factor:g}"
     if target_unit == "1":
         return _int_series(series, decimal_separator=decimal_separator), unit, "integer"
     if target_unit in {"s", "A", "V", "degC", "Ah", "Wh", "W", "ohm"}:
         factor = _unit_factor(unit, target_unit)
         if label in {"test_time_s", "step_time_s"}:
             numeric = _duration_series(series, numeric_factor=factor, decimal_separator=decimal_separator)
+            if label == "test_time_s" and _slug(source) == "time" and _comma_clock(series):
+                first = numeric[0]
+                if first is not None:
+                    return numeric - first, "s", "elapsed from first time-of-day value (comma fractions)"
             return (
                 numeric,
                 unit,
@@ -440,6 +454,42 @@ def _convert_column(
             return numeric, unit, f"unit conversion x{factor:g}"
         return numeric, unit, "numeric"
     return series, unit, None
+
+
+_ISO_CALENDAR_CLOCK = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}")
+_COMMA_CLOCK = re.compile(r"^\d{1,2}:\d{2}:\d{2},\d{1,6}$")
+_EMBEDDED_MEASUREMENT = re.compile(r"(?P<value>[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)\s*(?P<unit>m?[AV])")
+
+
+def _wall_clock_source(raw: pl.DataFrame, profile: dict[str, list[str]]) -> str | None:
+    wall = _find_column(raw.columns, tuple(profile.get("date_time", ())))
+    elapsed = _find_column(raw.columns, tuple(profile.get("test_time_s", ())))
+    if wall is not None:
+        if wall == elapsed:
+            raise ConversionError(
+                "A profile cannot declare the same column as both date_time and elapsed time."
+            )
+        return wall
+    clock = _find_column(raw.columns, ("time",))
+    if clock is None or clock == elapsed:
+        return None
+    values = [str(value).strip() for value in raw[clock].drop_nulls().to_list() if str(value).strip()]
+    return clock if values and all(_ISO_CALENDAR_CLOCK.match(value) for value in values) else None
+
+
+def _comma_clock(series: pl.Series) -> bool:
+    values = series.drop_nulls().to_list()
+    return bool(values) and all(_COMMA_CLOCK.fullmatch(str(value).strip()) for value in values)
+
+
+def _measurement_unit(series: pl.Series, target: str) -> str | None:
+    units = set()
+    for value in series.drop_nulls().to_list():
+        match = _EMBEDDED_MEASUREMENT.fullmatch(str(value).strip())
+        if match is None or not match["unit"].endswith(target):
+            return None
+        units.add(match["unit"])
+    return units.pop() if len(units) == 1 else None
 
 
 def _derive_datetime_columns(
@@ -847,7 +897,7 @@ def _derive_test_time(output: dict[str, pl.Series], state: NormalizationState) -
         values = list(output["unix_time_s"].to_list())
         valid = [float(v) for v in values if v is not None and math.isfinite(float(v))]
         if valid:
-            start = min(valid)
+            start = valid[0]
             derived = [None if v is None else float(v) - start for v in values]
             output["test_time_s"] = pl.Series("test_time_s", derived, dtype=pl.Float64)
             state.provenance.append(
@@ -1100,7 +1150,7 @@ def _parse_number(value: Any, *, decimal_separator: str | None = None) -> float 
         if isinstance(value, float) and math.isnan(value):
             return None
         return float(value)
-    text = str(value).strip().strip('"').replace("\t", "")
+    text = str(value).strip(' "\t\x00').replace("\t", "")
     if text in {"", "-", "--", "nan", "NaN", "None"}:
         return None
     if decimal_separator == ",":
@@ -1133,7 +1183,9 @@ def _parse_duration(value: Any) -> float | None:
         return numeric
     if value is None:
         return None
-    text = str(value).strip().strip('"')
+    text = str(value).strip(' "\t\x00')
+    if _COMMA_CLOCK.fullmatch(text):
+        text = text.replace(",", ".")
     match = re.match(r"^\s*(\d+)(?:d\s+| days?\s+|-)(\d+):(\d+):(\d+(?:\.\d+)?)\s*$", text)
     if match:
         days, hours, minutes = map(int, match.groups()[:3])
@@ -1190,6 +1242,9 @@ def _source_unit(source: str) -> str | None:
         return "A"
     if slug.endswith("volt"):
         return "V"
+    separated = re.search(r"[_\.]([AV])$", text, flags=re.IGNORECASE)
+    if separated:
+        return separated[1].upper()
     match = re.search(r"\(([^)]+)\)|\[([^\]]+)\]|/\s*([A-Za-z0-9Ω°µμ.]+)\s*$", text)
     if not match:
         return None
@@ -1339,11 +1394,10 @@ def _repair_operations(df: pl.DataFrame) -> list[str]:
     times = [float(t) for t in times_raw if t is not None and math.isfinite(float(t))]
     if not times:
         return operations
-    if times != sorted(times):
-        operations.append("Would sort rows by test_time_s.")
+    if any(after < before for before, after in pairwise(times)):
+        operations.append("Backward test times were retained in source order for validation.")
+        return operations
     min_time = min(times)
     if abs(min_time) > 1e-12:
         operations.append("Would shift test_time_s to start at 0.")
-    if _unmarked_time_reversals(df, times):
-        operations.append("Would offset duplicate or non-increasing test times by 1e-6 s.")
     return operations

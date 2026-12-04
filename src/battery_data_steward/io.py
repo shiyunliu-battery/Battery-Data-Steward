@@ -198,12 +198,20 @@ def read_table_with_metadata(
         )
     text, _encoding = read_text(path, (str(options["encoding"]),) if options.get("encoding") else encodings)
     lines = text.splitlines()
-    header_idx = find_biologic_mpt_header_line(text) if suffix == ".mpt" else find_header_line(text)
-    delimiter = infer_delimiter_from_lines(lines[header_idx : header_idx + 25])
+    eis_layout = _eis_text_layout(lines) if suffix != ".mpt" else None
+    if eis_layout is None:
+        header_idx = find_biologic_mpt_header_line(text) if suffix == ".mpt" else find_header_line(text)
+        delimiter = infer_delimiter_from_lines(lines[header_idx : header_idx + 25])
+    else:
+        header_idx, delimiter = eis_layout
     header_line = lines[header_idx] if header_idx < len(lines) else ""
-    has_header = not _looks_like_data_header_line(header_line, delimiter)
+    has_header = eis_layout is not None or not _looks_like_data_header_line(header_line, delimiter)
     terminal_field = header_line.endswith(delimiter)
     table_text = "\n".join(lines[header_idx:])
+    separator = delimiter
+    if eis_layout is not None and delimiter == " ":
+        separator = "\t"
+        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:])
     source = StringIO(table_text)
     metadata = {
         "source_format": suffix.lstrip(".") or "text",
@@ -215,7 +223,7 @@ def read_table_with_metadata(
     try:
         data = pl.read_csv(
             source,
-            separator=delimiter,
+            separator=separator,
             skip_rows=0,
             has_header=has_header,
             truncate_ragged_lines=True,
@@ -226,7 +234,7 @@ def read_table_with_metadata(
             source.seek(0)
             data = pl.read_csv(
                 source,
-                separator=delimiter,
+                separator=separator,
                 skip_rows=0,
                 has_header=False,
                 truncate_ragged_lines=True,
@@ -257,7 +265,7 @@ def read_table_with_metadata(
         source.seek(0)
         df = pd.read_csv(
             source,
-            sep=delimiter,
+            sep=separator,
             skiprows=0,
             header=0 if has_header else None,
             engine="python",
@@ -268,7 +276,7 @@ def read_table_with_metadata(
             source.seek(0)
             df = pd.read_csv(
                 source,
-                sep=delimiter,
+                sep=separator,
                 skiprows=0,
                 header=None,
                 engine="python",
@@ -797,25 +805,55 @@ def _matlab_vectors_to_frame(variables: dict[str, Any]) -> pl.DataFrame | None:
     selected: dict[str, list[float | int | None]] = {}
     expected_length: int | None = None
     for label, names in alias_slugs.items():
-        for name, value in variables.items():
-            slug = _slug(name)
-            if slug not in names and not any(slug.endswith(alias) for alias in names):
-                continue
-            array = np.asarray(value).squeeze()
-            if array.ndim != 1 or array.size == 0:
-                continue
-            if expected_length is None:
-                expected_length = int(array.size)
-            if int(array.size) != expected_length:
-                continue
-            selected[label] = _array_to_values(array)
-            break
+        # Whole-name and trailing-segment matches take precedence over loose suffix
+        # matches, so that e.g. ``data_time`` wins over ``data_current`` for Time.
+        for loose in (False, True):
+            matched = False
+            for name, value in variables.items():
+                if not _matlab_name_matches(name, names, loose=loose):
+                    continue
+                array = np.asarray(value).squeeze()
+                if array.ndim != 1 or array.size == 0:
+                    continue
+                if expected_length is None:
+                    expected_length = int(array.size)
+                if int(array.size) != expected_length:
+                    continue
+                selected[label] = _array_to_values(array)
+                matched = True
+                break
+            if matched:
+                break
     if {"Time", "Voltage", "Current"}.issubset(selected):
         return pl.DataFrame(selected)
     paired = _matlab_paired_vectors_to_frame(variables)
     if paired is not None:
         return paired
     return None
+
+
+_MATLAB_NAME_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_MATLAB_MIN_LOOSE_ALIAS = 3
+
+
+def _matlab_name_matches(name: str, aliases: tuple[str, ...], *, loose: bool) -> bool:
+    """Match a flattened MATLAB variable name against slugged aliases.
+
+    Strict matching accepts the whole name or a trailing run of its name segments
+    (``Dataset_U`` -> ``u``, ``data_time`` -> ``time``). Loose matching also accepts
+    a plain slug suffix, but only for aliases of at least three characters: a
+    one- or two-letter alias such as ``t`` must not match ``data_current``.
+    """
+    slug = _slug(name)
+    if slug in aliases:
+        return True
+    segments = _MATLAB_NAME_SEGMENT.findall(str(name))
+    trailing = {_slug("".join(segments[index:])) for index in range(1, len(segments))}
+    if trailing & set(aliases):
+        return True
+    if not loose:
+        return False
+    return any(len(alias) >= _MATLAB_MIN_LOOSE_ALIAS and slug.endswith(alias) for alias in aliases)
 
 
 def _matlab_paired_vectors_to_frame(variables: dict[str, Any]) -> pl.DataFrame | None:
@@ -919,6 +957,38 @@ def infer_delimiter(line: str) -> str:
     return " " if re.search(r"\S+\s+\S+", line.strip()) else ","
 
 
+def _eis_text_layout(lines: list[str]) -> tuple[int, str] | None:
+    """A named spectrum header and matching data rows outrank punctuation counts."""
+    from .eis import looks_like_eis_columns
+
+    for index, line in enumerate(lines[:200]):
+        lowered = line.lower()
+        if "freq" not in lowered:
+            continue
+        for separator in ("\t", ";", ",", "|", " "):
+            fields = _text_fields(line, separator)
+            if len(fields) < 3 or not looks_like_eis_columns(fields):
+                continue
+            subsequent = [
+                values
+                for row in lines[index + 1 : index + 10]
+                if any(values := _text_fields(row, separator)) and values != fields
+            ][:3]
+            if subsequent and all(
+                len(values) == len(fields)
+                and any(re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?", value) for value in values)
+                for values in subsequent
+            ):
+                return index, separator
+    return None
+
+
+def _text_fields(line: str, separator: str) -> list[str]:
+    if separator == " ":
+        return line.split()
+    return [cell.strip() for cell in next(csv.reader([line], delimiter=separator))]
+
+
 def infer_delimiter_from_lines(lines: list[str]) -> str:
     candidates = [",", "\t", ";", "|", " "]
     nonempty = [line for line in lines if line.strip()][:25]
@@ -976,7 +1046,9 @@ def _looks_like_data_token(value: str) -> bool:
         return True
     if re.match(r"^-?\d+(?:[.,]\d+)?(?:e[+-]?\d+)?$", text, flags=re.IGNORECASE):
         return True
-    if re.match(r"^\d+d?\s*\d{1,2}:\d{2}:\d{2}(?:\.\d+)?$", text, flags=re.IGNORECASE):
+    if re.fullmatch(r"(?:\d+d\s*)?\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?", text, flags=re.IGNORECASE):
+        return True
+    if re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?\s*(?:m?[AVW]|m?Ohms?|Ω|°C|%)", text):
         return True
     return bool(re.match(r"^column_\d+$|^_\d+$", text, flags=re.IGNORECASE))
 
