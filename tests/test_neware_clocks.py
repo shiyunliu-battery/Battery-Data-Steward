@@ -181,6 +181,10 @@ def test_repeated_interior_ties_cannot_add_to_the_same_rounded_second_twice(tmp_
     assert step["timed_intervals"] == 0
     assert comparison["status"] == "counter_only"
     assert comparison["combined_ah"] == pytest.approx(2 * 60 / 3600)
+    # no step has a timed interval, so the file is counter_only, not counter_assisted (#38)
+    assert step["status"] == "counter_only"
+    assert report.metadata["step_capacity_check"]["status"] == "counter_only"
+    assert report.metadata["step_capacity_check"]["checked_steps"] == 0
 
 
 @pytest.mark.parametrize("counter", [None, [0, 0.5, 0.1], [0, 0.5, 50]])

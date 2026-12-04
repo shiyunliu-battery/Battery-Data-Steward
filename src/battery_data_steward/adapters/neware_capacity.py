@@ -373,6 +373,9 @@ def check_step_capacity(
         comparisons = {c["status"] for c in item["comparisons"]}
         if "mismatch" in comparisons:
             item["status"] = "mismatch"
+        elif comparisons == {"counter_only"}:
+            # every interval of the step came from counter increments: nothing was checked independently
+            item["status"] = "counter_only"
         elif comparisons.intersection({"counter_assisted", "counter_only"}):
             item["status"] = "counter_assisted"
         elif not comparisons:
@@ -382,22 +385,34 @@ def check_step_capacity(
     statuses = {item["status"] for item in items}
     count = sum(any(c["status"] != "counter_only" for c in item["comparisons"]) for item in items)
     assisted_steps = sum(item["status"] == "counter_assisted" for item in items)
+    counter_only_steps = sum(item["status"] == "counter_only" for item in items)
     if assisted_steps:
         warnings.append(
             f"NEWARE capacity uses instrument counter increments in {assisted_steps} step occurrence(s) "
             "where clock resolution limits the interval calculation."
         )
+    if counter_only_steps:
+        warnings.append(
+            f"NEWARE capacity was not checked independently in {counter_only_steps} step occurrence(s): "
+            "clock resolution left no timed interval, so only instrument counter increments were used."
+        )
+    # The file takes the weakest step: a step checked only from counter increments, or not at all,
+    # makes the file partial even when other steps needed counter help.
     if "mismatch" in statuses:
         status = "mismatch"
+    elif not count:
+        status = "counter_only" if counter_only_steps else "not_assessable"
+    elif counter_only_steps or statuses & {"partial", "not_assessable"}:
+        # a counter-assisted step's note that its summary spans untimed intervals is not a gap
+        status = "partial"
     elif "counter_assisted" in statuses:
         status = "counter_assisted"
-    elif not count:
-        status = "not_assessable"
     else:
-        status = "partial" if any(item["unchecked"] for item in items) else "checked"
+        status = "checked"
     return {
         "status": status,
         "checked_steps": count,
+        "counter_only_steps": counter_only_steps,
         "record_column": record_id,
         "steps": items,
     }
