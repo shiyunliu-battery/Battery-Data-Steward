@@ -12,6 +12,7 @@ This directory contains public documentation for `battery-data-steward`.
 - [Export template](export-template.md)
 - [Schema compatibility](schema-compatibility.md)
 - [Diagnostics and audit reports](diagnostics.md)
+- [Cross-tester public dataset replay](audits/bdc-v02.12.2026.md)
 - [Current sign convention](current-sign.md)
 - [Step and cycle semantics](step-cycle-semantics.md)
 - [BDF compatibility status](bdf-compatibility.md)
