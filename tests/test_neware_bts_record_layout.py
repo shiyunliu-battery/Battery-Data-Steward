@@ -55,7 +55,15 @@ def test_step_name_gives_the_capacity_direction(read):
     assert (discharge["current_a"] < 0).all()
     # the instrument counter (mAh, written to 0.1 mAh) as a discharge accumulator in Ah
     assert discharge["discharge_capacity_ah"][-1] == pytest.approx(0.0082)
-    assert "charge_capacity_ah" not in df.columns or df["charge_capacity_ah"].max() == 0.0
+    assert df["charge_capacity_ah"].null_count() == df.height
+
+
+def test_charge_only_file_keeps_an_empty_discharge_column():
+    path = FIXTURE.with_name("bts_record_step_name_no_tie.xls")
+    df, report = bds.read_with_report(path, cycler="neware")
+    assert (df.height, df["charge_capacity_ah"][-1]) == (20, pytest.approx(0.0042))
+    assert df["discharge_capacity_ah"].null_count() == df.height
+    assert report.validation.valid
 
 
 def test_capacity_check_uses_the_finer_step_clock(read):
