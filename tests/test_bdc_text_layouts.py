@@ -25,7 +25,9 @@ def test_named_eis_text_layouts(filename, frequency, real, imaginary):
 
 
 def test_inline_measurement_units_and_comma_clock():
-    frame, report = bds.read_with_report(FIXTURES / "bdc_000397.csv")
+    path = FIXTURES / "bdc_000397.csv"
+    assert bds.detect_kind(path).kind == "timeseries"
+    frame, report = bds.read_with_report(path)
     assert report.validation.valid
     assert frame.height == 5
     assert frame["test_time_s"].head(3).to_list() == pytest.approx([0.0, 0.484, 0.973])
