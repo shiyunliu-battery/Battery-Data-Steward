@@ -184,14 +184,19 @@ with MDF("Entropy-Test_Cell1.mf4") as mdf:
 
 assert (voltage.unit, current.unit) == ("V", "A")
 assert np.array_equal(current.timestamps, voltage.timestamps)
-table = pl.DataFrame({
-    "Test Time (s)": voltage.timestamps,
-    "Voltage (V)": voltage.samples,
-    "Current (A)": current.samples,
-}).with_row_index("Native Sample Index")
+table = pl.DataFrame(
+    {
+        "Test Time (s)": voltage.timestamps,
+        "Voltage (V)": voltage.samples,
+        "Current (A)": current.samples,
+    }
+).with_row_index("Native Sample Index")
 table.write_parquet("mf4-electrical.parquet")
 data, report = bds.read_with_report(
-    "mf4-electrical.parquet", cycler="generic", strict=False, keep_raw=True,
+    "mf4-electrical.parquet",
+    cycler="generic",
+    strict=False,
+    keep_raw=True,
 )
 assert report.validation.valid
 ```
