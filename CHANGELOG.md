@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.7.7 - 2026-12-05
+
+- Retain both directional capacity or energy columns when an explicit source
+  state splits a shared instrument counter. A direction without measurements
+  stays null and the original counter is preserved (#41).
+- Preserve source time ties and report genuine reversals separately. Recognize
+  explicit unit suffixes and datetime headers, decimal-comma EIS layouts and
+  measured NEWARE Detail clocks. Ignore terminal empty EC-Lab text fields
+  without dropping real measurements (#44, #48, #49).
+- Read linked BioLogic EC-Lab and banked BT-Lab tests with source metadata and
+  separate time series, spectra and acquisition monitoring. Recognize actual
+  EA-PSB measurements with explicitly recorded units (#51, #55, #56).
+- Prefer the changing Maccor cell-cycle counter when a matching export has a
+  flat procedure counter. An explicit profile can select the procedure counter
+  and both raw columns can be retained (#54).
+- Document the cross-tester audit and reproducible input hashes for 142
+  distinct Battery Data Commons records (#53).
+
 - NEWARE record workbooks with a calendar clock and a separate instrument
   `Record Time(h:min:s.ms)` retain their records when the clocks disagree within
   a step and the step clock and boundaries are usable (#40). Capacity integration
