@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from hashlib import file_digest
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from .adapters.base import Adapter, AdapterResult
 from .adapters.neware import group_neware_record_files
 from .adapters.registry import adapter_metadata, all_adapters, detect_adapter, get_adapter
 from .archive import batch_sources
+from .biologic_runs import RunInputs, discover_biologic_runs
 from .eis import convert_eis as _convert_eis
 from .eis import read_eis as _read_eis
 from .eis import validate_eis as _validate_eis
@@ -45,7 +47,7 @@ from .kind import DataKindResult
 from .kind import detect_kind as _detect_kind
 from .profiles import load_profile, profile_column_map
 from .quality import quality_checks
-from .reports import ConversionReport, DetectionResult, ValidationIssue, ValidationReport
+from .reports import ColumnProvenance, ConversionReport, DetectionResult, ValidationIssue, ValidationReport
 from .schema import BDS_SCHEMA_VERSION
 from .signal_screens import screen_issues
 from .time_sampling import apply_time_sampling_policy
@@ -65,6 +67,146 @@ def list_export_targets() -> list[dict[str, str]]:
 def group_neware_files(paths: list[str | Path]) -> list[dict[str, Any]]:
     """Group NEWARE record exports into complete tests using file content."""
     return group_neware_record_files(paths)
+
+
+def group_biologic_files(paths: RunInputs) -> list[dict[str, Any]]:
+    """Describe the runs and separate measurement streams in EC-Lab exports."""
+    return [run.evidence() for run in discover_biologic_runs(paths)]
+
+
+def read_biologic_run(
+    paths: RunInputs,
+    *,
+    keep_raw: bool = False,
+    current_sign: str = "charge-positive",
+) -> tuple[pl.DataFrame, ConversionReport]:
+    """Read one verified linked time-series run, including per-record source identity."""
+    runs = discover_biologic_runs(paths)
+    if len(runs) != 1:
+        raise ConversionError(
+            f"Expected one EC-Lab run, found {len(runs)}. Use group_biologic_files() to select its source files."
+        )
+    run = runs[0]
+    if run.blockers:
+        raise ConversionError("Cannot stitch the EC-Lab run. " + " ".join(run.blockers))
+    evidence = run.evidence()
+    frames = []
+    source_reports = []
+    common_provenance: list[ColumnProvenance] | None = None
+    boundaries = []
+    warnings: list[str] = []
+    next_index = {"cycle_index": 0, "step_index": 0}
+    previous_end: float | None = None
+    previous_path: Path | None = None
+    previous_start: str | None = None
+    row_offset = 0
+    for segment in run.segments:
+        path = segment.path
+        frame, report = read_with_report(
+            path,
+            cycler="biologic",
+            strict=False,
+            keep_raw=keep_raw,
+            current_sign=current_sign,
+            repair_policy="none",
+            time_sampling_policy="none",
+        )
+        if not report.validation.valid or frame.height != report.raw_rows:
+            raise ConversionError(
+                f"Cannot stitch EC-Lab source {path.name}: normalized data are invalid or source rows were removed."
+            )
+        start, end = frame["test_time_s"][0], frame["test_time_s"][-1]
+        if previous_end is not None:
+            if start < previous_end:
+                raise ConversionError(
+                    f"EC-Lab clocks overlap or reset at {path.name} ({previous_end} s to {start} s). "
+                    "Read the techniques separately."
+                )
+            boundaries.append(
+                {
+                    "previous_path": str(previous_path),
+                    "next_path": str(path),
+                    "elapsed_gap_s": start - previous_end,
+                }
+            )
+        if previous_start and segment.technique_started and segment.technique_started < previous_start:
+            raise ConversionError(f"EC-Lab technique start dates are out of program order at {path.name}.")
+        previous_start = segment.technique_started or previous_start
+        previous_end, previous_path = end, path
+
+        with path.open("rb") as raw_file:
+            checksum = file_digest(raw_file, "sha256").hexdigest()
+        source_reports.append(
+            {
+                **segment.evidence(),
+                "sha256": checksum,
+                "output_first_row": row_offset + 1,
+                "output_last_row": row_offset + frame.height,
+                "first_test_time_s": start,
+                "last_test_time_s": end,
+                "provenance": [entry.to_dict() for entry in report.provenance],
+                "validation": report.validation.to_dict(),
+                "warnings": report.warnings,
+            }
+        )
+        if common_provenance is None:
+            common_provenance = report.provenance
+        else:
+            common_provenance = [entry for entry in common_provenance if entry in report.provenance]
+        row_offset += frame.height
+        warnings.extend(f"{path.name}: {warning}" for warning in report.warnings)
+
+        frame = frame.with_row_index("source_record_index", offset=1).with_columns(
+            pl.lit(str(path)).alias("source_file"),
+            pl.lit(segment.index, dtype=pl.Int64).alias("source_technique_index"),
+        )
+        for column, offset in next_index.items():
+            if column not in frame.columns:
+                continue
+            local = frame[column]
+            index_map = {value: i for i, value in enumerate(sorted(set(local.drop_nulls())), start=offset)}
+            frame = frame.with_columns(
+                local.alias(f"source_{column}"),
+                pl.Series(column, [index_map.get(value) for value in local], dtype=pl.Int64),
+            )
+            next_index[column] += len(index_map)
+        frames.append(frame)
+
+    result = pl.concat(frames, how="diagonal_relaxed")
+    validation = validate(result)
+    evidence.update({"sources": source_reports, "boundaries": boundaries})
+    if run.settings is not None:
+        with run.settings.open("rb") as settings_file:
+            evidence["settings_sha256"] = file_digest(settings_file, "sha256").hexdigest()
+    provenance = [entry for entry in (common_provenance or []) if entry.column not in next_index]
+    provenance.extend(
+        [
+            ColumnProvenance("source_file", "EC-Lab source path"),
+            ColumnProvenance(
+                "source_record_index", "EC-Lab data row", transform="one-based within source file"
+            ),
+            ColumnProvenance("source_technique_index", "EC-Lab linked-technique number"),
+        ]
+    )
+    for column in next_index:
+        if column in result.columns:
+            provenance.append(
+                ColumnProvenance(column, f"source_file|source_{column}", transform="run-unique label")
+            )
+    return result, ConversionReport(
+        input_path=str(run.settings or run.segments[0].path),
+        output_path=None,
+        cycler="biologic",
+        schema_version=BDS_SCHEMA_VERSION,
+        rows=result.height,
+        columns=result.columns,
+        validation=validation,
+        warnings=warnings,
+        provenance=provenance,
+        metadata={"biologic_run": evidence, "output_rows": result.height},
+        current_sign=current_sign,
+        raw_rows=result.height,
+    )
 
 
 def detect(path: str | Path) -> DetectionResult:

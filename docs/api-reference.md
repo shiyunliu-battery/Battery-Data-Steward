@@ -454,6 +454,56 @@ convert_neware_groups(paths, output_dir, ...)
 
 Converts grouped NEWARE record exports into one output per grouped test.
 
+### BioLogic EC-Lab linked runs
+
+```python
+from bds import group_biologic_files, read_biologic_run
+
+groups = group_biologic_files("raw_exports")
+table, report = read_biologic_run("raw_exports/experiment_settings.mps")
+table.write_parquet("experiment.bds.parquet")
+report.write_json("experiment.conversion-report.json")
+```
+
+Both functions accept a directory of native exports, an EC-Lab settings file
+with neighbouring measurements, or an explicit list of paths. If discovery
+finds several runs, pass the selected run's measurement paths and its
+`settings_path` when available. Discovery lists the related sources, their
+technique numbers, which ones are spectra, and evidence that prevents direct
+stitching. A settings file can describe a programme that was reused. The text
+file's acquisition timestamp, device, channel and numbered filename identify
+the actual run. Binary-only discovery uses the recorded acquisition timestamp,
+the numbered native filename and the filename channel within one directory.
+It requires the optional `mpr` dependency. With both extensions supplied for the
+same stem, discovery selects the `.mpt` and lists the `.mpr` as an alternative.
+Without a numbered settings programme, completeness is limited to the supplied
+files. Consecutive technique numbers do not establish how the experiment ended.
+
+`read_biologic_run` checks the measured time at every technique boundary.
+It preserves elapsed seconds, measured rows and the order inside each source.
+It also supports absolute timestamps in the native time column when the file
+records the acquisition origin. If clocks overlap, restart, or required
+measurement channels are unavailable, read the affected files individually.
+Linked loops and mixed EIS/time-series runs are available through discovery with
+their technique and loop boundaries. Read spectra through `read_eis`.
+
+Use `source_file`, `source_record_index` and `source_technique_index` to trace
+rows. The original local labels are in `source_cycle_index` and
+`source_step_index` where present. Standard labels in the combined table are
+unique across files. They do not assert that a technique includes a complete
+physical cycle. The conversion report records source hashes and row ranges,
+the measured time at every boundary, and per-source validation and provenance.
+
+The naming and export options are documented in the
+[EC-Lab Software User's Manual](https://mmrc.caltech.edu/BioLogic%20Echem/ECLab%20Manuals/EC-Lab%20software%20user%27s%20manual.pdf)
+(sections 2.5.3.1, 2.7, 2.11.1, 2.14.3 and 5.2.2). The linked-run regression
+fixtures contain reduced original headers and the first and last two measured
+records from [Samsung 26J, EC-Lab 11.36](https://doi.org/10.57745/R9Y6UR)
+by Eduardo Redondo-Iglesias, Simone Sottile and Marwan Hassini, and
+[A123 4.4 Ah, EC-Lab 10.40](https://doi.org/10.57745/YNYCGN) by Eduardo
+Redondo-Iglesias, Clément Dufour and Bei Tian. Both were published in 2023 under
+the Etalab Open Licence 2.0.
+
 ## Validation
 
 ### `validate`

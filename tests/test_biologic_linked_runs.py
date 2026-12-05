@@ -1,0 +1,82 @@
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+import bds
+
+FIXTURES = Path(__file__).parent / "fixtures" / "biologic" / "linked"
+
+
+@pytest.mark.parametrize(
+    ("folder", "version", "count", "gap"),
+    [("v10_40", "10.40", 2, 0.0006), ("v11_36", "11.36", 5, 0.0012)],
+)
+def test_linked_run_preserves_native_times_and_sources(folder, version, count, gap):
+    root = FIXTURES / folder
+    settings = next(root.glob("*.mps"), None)
+    parts = sorted(root.glob("*.mpt"))
+    groups = bds.group_biologic_files(root)
+    assert len(groups) == 1
+    assert groups[0]["settings_path"] == (str(settings) if settings else None)
+    assert [s["software_version"] for s in groups[0]["segments"]] == [version] * count
+    combined, report = bds.read_biologic_run(settings or list(reversed(parts)))
+    per_source = [bds.read(path, cycler="biologic") for path in parts]
+    assert report.validation.valid and report.rows == combined.height == 4 * count
+    assert combined["test_time_s"].equals(pl.concat([part["test_time_s"] for part in per_source]))
+    assert combined["source_record_index"].to_list() == [1, 2, 3, 4] * count
+    assert combined["source_technique_index"].unique().sort().to_list() == list(range(1, count + 1))
+    assert combined["source_file"].unique(maintain_order=True).to_list() == [str(part) for part in parts]
+    proof = report.to_dict()["metadata"]["biologic_run"]
+    assert proof["boundaries"][0]["elapsed_gap_s"] == pytest.approx(gap, abs=1e-9)
+    assert all(len(s["sha256"]) == 64 for s in proof["sources"])
+    assert proof["sources"][-1]["output_last_row"] == 4 * count
+    if folder == "v11_36":
+        assert combined["source_cycle_index"].equals(pl.concat([part["cycle_index"] for part in per_source]))
+        assert (
+            combined.group_by("cycle_index")
+            .agg(pl.col("source_technique_index").n_unique())["source_technique_index"]
+            .max()
+            == 1
+        )
+
+
+def test_linked_loop_and_spectra_are_discovered_without_flattening():
+    root = FIXTURES / "v11_36_loop"
+    groups = bds.group_biologic_files(root)
+    assert len(groups) == 1
+    assert groups[0]["planned_techniques"][7] == "Loop"
+    assert [s["data_kind"] for s in groups[0]["segments"]] == ["timeseries", "eis"]
+    assert not groups[0]["can_check_for_stitching"]
+    with pytest.raises(bds.ConversionError, match="separate EIS measurement stream"):
+        bds.read_biologic_run(root)
+
+
+def test_missing_technique_cannot_be_silently_skipped():
+    files = sorted((FIXTURES / "v11_36").glob("*.mpt"))
+    with pytest.raises(bds.ConversionError, match="missing or repeated"):
+        bds.read_biologic_run([*files[:1], *files[2:]])
+
+
+def test_absolute_export_uses_recorded_start_and_keeps_time_of_day(tmp_path):
+    # Express authentic observations using the alternative clock representation
+    # in the EC-Lab manual. The second technique starts well after acquisition.
+    source = sorted((FIXTURES / "v10_40").glob("*.mpt"))[1]
+    lines = source.read_text(encoding="cp1252").splitlines()
+    count = int(lines[1].split(":")[1])
+    index = lines[count - 1].split("\t").index("time/s")
+    start = datetime(2018, 6, 8, 9, 58, 48)
+    for i, row in enumerate(lines[count:], start=count):
+        cells = row.split("\t")
+        absolute = start + timedelta(seconds=float(cells[index]))
+        cells[index] = absolute.strftime("%m/%d/%Y %H:%M:%S.%f")
+        lines[i] = "\t".join(cells)
+    path = tmp_path / source.name
+    path.write_text("\n".join(lines) + "\n", encoding="cp1252")
+    output, report = bds.read_with_report(path, cycler="biologic")
+    assert output["test_time_s"].to_list() == pytest.approx(
+        bds.read(source)["test_time_s"].to_list(), abs=1e-6
+    )
+    assert report.metadata["biologic_elapsed_time_derived_from_absolute"]
+    assert output["date_time"][0].startswith("2018-06-08T10:07:57.781")
