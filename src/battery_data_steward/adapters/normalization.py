@@ -180,6 +180,7 @@ def _split_undirected_accumulators(
         if status_source
         else [None] * raw.height
     )
+    directions = {"charge", "discharge"}.intersection(statuses)
     for kind, candidates, unit in (
         (
             "capacity",
@@ -210,12 +211,15 @@ def _split_undirected_accumulators(
         )
         for direction in ("charge", "discharge"):
             label = f"{direction}_{kind}_{unit}"
-            if label in output or direction not in statuses:
+            if label in output or not directions:
                 continue
+            recorded = direction in directions
             output[label] = pl.Series(
                 label,
                 [
-                    abs(value) if value is not None and (status == direction or value == 0) else None
+                    abs(value)
+                    if recorded and value is not None and (status == direction or value == 0)
+                    else None
                     for value, status in zip(values.to_list(), statuses, strict=True)
                 ],
                 dtype=pl.Float64,
@@ -225,7 +229,11 @@ def _split_undirected_accumulators(
                     label,
                     f"{source}|{status_source}",
                     source_unit=source_unit,
-                    transform="split undirected accumulator by explicit status",
+                    transform=(
+                        "split undirected accumulator by explicit status"
+                        if recorded
+                        else "no source records in this direction; all values missing"
+                    ),
                 )
             )
         if any(status not in {"charge", "discharge", "rest"} for status in statuses):
