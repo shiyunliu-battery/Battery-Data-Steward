@@ -62,7 +62,7 @@ require different downstream workflows.
   also contain two Loop controls. The reader groups the files and keeps the
   techniques and spectra separate. The native GCPL table lacks a measured
   current column, so it is not treated as a complete three-signal time series.
-  The included GEIS fixture and reduced settings are from Binbin Zhu and
+  The included GEIS fixture (first 5 of 324 points) and reduced settings are excerpts from Binbin Zhu and
   Daniel Schröder, 2026, [Zenodo](https://doi.org/10.5281/zenodo.18925051),
   CC BY 4.0.
 - **EA-PSB 10000 4U, `bdc_000397`.** Bulk routing previously returned
