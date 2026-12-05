@@ -20,7 +20,7 @@ RunInputs = str | Path | Sequence[str | Path]
 # export option adds a loop number after the channel.
 _LINKED_NAME = re.compile(
     r"(?P<root>.+)_(?P<index>[0-9]+)_(?P<technique>[a-z][a-z0-9]*)"
-    r"_C?(?P<channel>[0-9]+)(?:_(?P<loop>[0-9]+))?$",
+    r"_(?:C(?P<bank>[a-z]?))?(?P<channel>[0-9]+)(?:_(?P<loop>[0-9]+))?$",
     re.IGNORECASE,
 )
 _SUFFIXES = {".mpt", ".mpr", ".mps"}
@@ -46,6 +46,7 @@ class Segment:
     settings_name: str | None = None
     problem: str | None = None
     technique_name: str | None = None
+    channel_bank: str | None = None
 
     def evidence(self) -> dict[str, Any]:
         return {
@@ -77,6 +78,7 @@ class LinkedRun:
             "acquisition_started_at": first.acquisition,
             "instrument": first.device,
             "channel": first.channel,
+            "channel_bank": first.channel_bank,
             "channel_header": first.channel_header,
             "settings_path": str(self.settings) if self.settings else None,
             "planned_techniques": self.planned,
@@ -145,6 +147,7 @@ def discover_biologic_runs(inputs: RunInputs) -> list[LinkedRun]:
                 segment.root.casefold(),
                 segment.acquisition,
                 segment.channel,
+                segment.channel_bank,
                 segment.device,
                 segment.channel_header,
                 segment.path.suffix.lower(),
@@ -169,7 +172,11 @@ def _text_segment(path: Path, companion: Path | None) -> Segment:
         first = source.readline()
         second = source.readline()
         count = re.search(rb"nb\s+header\s+lines\s*[:=]\s*(\d+)", second, re.IGNORECASE)
-        if b"ec-lab ascii file" not in first.lower() or not count or int(count[1]) < 3:
+        if (
+            not any(mark in first.lower() for mark in (b"ec-lab ascii file", b"bt-lab ascii file"))
+            or not count
+            or int(count[1]) < 3
+        ):
             return Segment(path, companion, None, None, None, None, None, "unknown", None)
         data = b"".join(islice(source, int(count[1]) - 2))
     try:
@@ -180,7 +187,7 @@ def _text_segment(path: Path, companion: Path | None) -> Segment:
     original_name = PureWindowsPath(header.get("biologic_file", "")).stem
     match = _LINKED_NAME.fullmatch(original_name) or _LINKED_NAME.fullmatch(path.stem)
     channel_label = str(header.get("biologic_run_on_channel", ""))
-    channel_id = re.match(r"\d+", channel_label)
+    channel_id = re.match(r"(?:C(?=[A-Z]\d))?(?P<bank>[A-Z]?)(?P<number>\d+)", channel_label, re.IGNORECASE)
     device = header.get("biologic_device")
     raw_start = header.get("biologic_acquisition_started_at_raw", "")
     origin = _parse_biologic_datetime(raw_start) if re.search(r"\d{1,2}:\d{2}:\d{2}", raw_start) else None
@@ -190,7 +197,13 @@ def _text_segment(path: Path, companion: Path | None) -> Segment:
     technique_name = next((line.strip() for line in lines[:-1] if line.strip()), "")
     kind = "eis" if looks_like_eis_columns(columns) else "timeseries"
     loop_count = re.match(r"\d+", str(header.get("biologic_number_of_loops", "")))
-    if not (match and device and channel_id and int(match["channel"]) == int(channel_id[0])):
+    if not (
+        match
+        and device
+        and channel_id
+        and int(match["channel"]) == int(channel_id["number"])
+        and (not channel_id["bank"] or channel_id["bank"].upper() == (match["bank"] or "").upper())
+    ):
         match = None
     return Segment(
         path,
@@ -198,7 +211,7 @@ def _text_segment(path: Path, companion: Path | None) -> Segment:
         match["root"] if match else None,
         int(match["index"]) if match else None,
         match["technique"] if match else None,
-        int(channel_id[0]) if channel_id else None,
+        int(channel_id["number"]) if channel_id else None,
         int(match["loop"]) if match and match["loop"] else None,
         kind,
         acquisition,
@@ -209,6 +222,7 @@ def _text_segment(path: Path, companion: Path | None) -> Segment:
         int(loop_count[0]) if loop_count else None,
         PureWindowsPath(header.get("biologic_loaded_setting_file", "")).name or None,
         technique_name=technique_name if ":" not in technique_name else None,
+        channel_bank=match["bank"].upper() if match and match["bank"] else None,
     )
 
 
@@ -231,6 +245,7 @@ def _binary_segment(path: Path) -> Segment:
         "eis" if looks_like_eis_columns(source.data.columns) else "timeseries",
         acquisition,
         loop_count=source.metadata.get("biologic_mpr_loop_count"),
+        channel_bank=match["bank"].upper() if match and match["bank"] else None,
     )
 
 

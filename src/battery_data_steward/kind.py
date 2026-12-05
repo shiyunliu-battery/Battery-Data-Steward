@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .adapters.normalization import find_embedded_actual_measurement
 from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
 from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
@@ -124,7 +125,11 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
             str(input_path),
             {"columns": columns},
         )
-    if _looks_like_timeseries(columns):
+    has_embedded_signals = "time" in {_slug(column) for column in columns} and all(
+        find_embedded_actual_measurement(result.data, label) is not None
+        for label in ("voltage_v", "current_a")
+    )
+    if _looks_like_timeseries(columns) or has_embedded_signals:
         if suffix in {".xls", ".xlsx"} and result.data.height <= 1:
             eis_excel_kind = _detect_eis_excel_kind(input_path, sheet=sheet)
             if eis_excel_kind is not None:

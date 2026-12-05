@@ -80,3 +80,16 @@ def test_absolute_export_uses_recorded_start_and_keeps_time_of_day(tmp_path):
     )
     assert report.metadata["biologic_elapsed_time_derived_from_absolute"]
     assert output["date_time"][0].startswith("2018-06-08T10:07:57.781")
+
+
+def test_bt_lab_channel_bank_and_settings_are_recognized():
+    pytest.importorskip("galvani")
+    settings = next((FIXTURES / "bt_lab").glob("*.mps"))
+    (group,) = bds.group_biologic_files(settings)
+    assert group["channel"] == 1
+    assert group["channel_bank"] == "A"
+    assert group["planned_techniques"][3] == "Loop"
+    (segment,) = group["segments"]
+    assert segment["data_kind"] == "eis"
+    assert segment["technique_index"] == 1
+    assert not group["can_check_for_stitching"]
