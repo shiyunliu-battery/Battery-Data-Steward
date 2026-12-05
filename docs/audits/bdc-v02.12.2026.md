@@ -24,22 +24,23 @@ version metadata and sources without an eligible downloaded sample remain open.
 
 - **142 distinct BDC IDs** are represented after excluding a sampled dataset
   member explicitly marked synthetic. The input hashes are distinct.
-- **138** produced the same result class, row count and table fingerprint
-  where those values exist on both main and PR #51. **Four** remained outside
+- **139** produced the same result class, row count and table fingerprint
+  where those values exist on both main and PR #51. **Three** remained outside
   the individual read budget on both revisions after rerunning with a
   100-second budget. No conversion difference was reproduced in the paired
   completed cases.
-- **46 of 142** samples passed structural validation on both revisions,
+- **47 of 142** samples passed structural validation on both revisions,
   including the one declared Maccor locale profile. **92** completed without
-  a validated table. **26** had at least one direct source-value check,
+  a validated table. **27** had at least one direct source-value check,
   using an explicitly unit-labelled source column and the reported mapping.
 - **65 of 142** had a named instrument in BDC metadata. This count covers
   labelled files, not distinct certified makes or software versions. Some
   files identify the instrument independently, as the Maccor export below does.
 - The follow-up retained the paired results and changed EA data-kind routing
   while preserving the complete normalised table fingerprint. It also
-  finished the `bdc_000309` input with 3,594,269 rows in that replay. The two
-  earlier results were time-limited, so this is not evidence of a parsing fix.
+  finished the `bdc_000309` input with 3,594,269 rows. The initial results
+  were time-limited, so both previous revisions were repeated in isolation
+  with a 145-second budget. Their resulting table fingerprints match.
 
 A time series is read with `read_with_report(strict=False)` and still has to
 pass `report.validation.valid`. This preserves diagnostics for unusable
