@@ -9,6 +9,7 @@ from typing import Any
 
 import polars as pl
 
+from ..exceptions import ConversionError
 from ..io import read_table_with_metadata, read_text
 from ..reports import ColumnProvenance
 from ..schema import ALL_COLUMNS
@@ -85,6 +86,14 @@ class BiologicAdapter(GenericAdapter):
     ) -> AdapterResult:
         raw_result = self.read_raw_with_metadata(path, options=options)
         raw = raw_result.data
+        clock_source = None
+        if path.suffix.lower() == ".mpt":
+            if raw_result.metadata.get("delimiter") == "\t" and not (profile or {}).get("decimal_separator"):
+                separator = _mpt_decimal_separator(raw)
+                if separator:
+                    profile = {**(profile or {}), "decimal_separator": separator}
+                    raw_result.metadata["biologic_decimal_separator"] = separator
+            raw, clock_source = _elapsed_mpt_clock(raw, raw_result.metadata)
         normalized = self.normalize(
             raw,
             profile=profile,
@@ -95,6 +104,16 @@ class BiologicAdapter(GenericAdapter):
         )
         repaired = self.repair(normalized.data, repair_policy=repair_policy)
         normalized.data = repaired.data
+        if clock_source:
+            for item in normalized.provenance:
+                if item.column in {"test_time_s", "date_time"}:
+                    item.source = clock_source
+                    item.transform = (
+                        "absolute clock minus acquisition start in seconds"
+                        if item.column == "test_time_s"
+                        else "absolute clock parsed as a local ISO timestamp"
+                    )
+            raw_result.metadata["biologic_elapsed_time_derived_from_absolute"] = True
         _append_datetime_from_acquisition_start(normalized, raw_result.metadata)
         normalized.warnings[:0] = raw_result.warnings
         normalized.warnings.extend(repaired.warnings)
@@ -125,11 +144,12 @@ def _parse_biologic_header_metadata(text: str) -> dict[str, Any]:
 
     for line in header_lines:
         key, separator, value = line.partition(":")
-        if not separator:
-            continue
         clean_key = re.sub(r"\s+", " ", key).strip().lower()
         clean_value = value.strip()
-        if not clean_value:
+        software = re.fullmatch(r"(?:ec|bt)-lab(?: for windows)? v([^ ]+) \(software\)", clean_key)
+        if software:
+            metadata["biologic_software_version"] = software[1]
+        if not separator or not clean_value:
             continue
         if clean_key == "acquisition started on":
             started = _parse_biologic_datetime(clean_value)
@@ -144,7 +164,11 @@ def _parse_biologic_header_metadata(text: str) -> dict[str, Any]:
                 metadata["biologic_technique_started_at_raw"] = clean_value
         elif clean_key in {
             "device",
-            "ec-lab for windows v11.36 (software)",
+            "run on channel",
+            "file",
+            "loaded setting file",
+            "number of loops",
+            "time format",
             "internet server v11.36 (firmware)",
             "command interpretor v11.36 (firmware)",
             "electrode material",
@@ -157,6 +181,11 @@ def _parse_biologic_header_metadata(text: str) -> dict[str, Any]:
 
 def _parse_biologic_datetime(value: str) -> datetime | None:
     value = value.strip()
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        pass
+    value = value.replace("-", "/").replace(",", ".")
     for fmt in (
         "%m/%d/%Y %H:%M:%S.%f",
         "%m/%d/%Y %H:%M:%S",
@@ -170,6 +199,52 @@ def _parse_biologic_datetime(value: str) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def _elapsed_mpt_clock(raw: pl.DataFrame, header: dict[str, Any]) -> tuple[pl.DataFrame, str | None]:
+    names = {name.strip().casefold(): name for name in raw.columns}
+    source = names.get("time/s") or names.get("time") or names.get("absolute time")
+    if source is None or raw[source].dtype != pl.String:
+        return raw, None
+    sample = raw[source].drop_nulls().head(1).to_list()
+    if not sample or not re.search(r"\d{1,2}:\d{2}:\d{2}", sample[0]) or not _parse_biologic_datetime(sample[0]):
+        return raw, None
+    origin = header.get("biologic_acquisition_started_at_raw", "")
+    if not re.search(r"\d{1,2}:\d{2}:\d{2}", origin):
+        raise ConversionError("EC-Lab absolute-time export needs the recorded acquisition start.")
+    start = _parse_biologic_datetime(origin)
+    if start is None:
+        raise ConversionError("EC-Lab absolute-time export has an invalid acquisition start.")
+    parsed = [_parse_biologic_datetime(value) if value is not None else None for value in raw[source]]
+    if any(value is None or value.tzinfo != start.tzinfo for value in parsed):
+        raise ConversionError("EC-Lab absolute-time column contains an invalid or incompatible timestamp.")
+    dates = [value for value in parsed if value is not None]
+    frame = raw.with_columns(
+        pl.Series(source, [value.isoformat() for value in dates]),
+        pl.Series("test_time_s", [(value - start).total_seconds() for value in dates]),
+    )
+    if source != "Absolute Time":
+        frame = frame.rename({source: "Absolute Time"})
+    return frame, source
+
+
+def _mpt_decimal_separator(raw: pl.DataFrame) -> str | None:
+    # Tab-separated EC-Lab exports use one decimal mark throughout the
+    # numeric cells. A scientific-notation mantissa resolves comma-vs-thousands
+    # ambiguity even when there are exactly three fractional digits.
+    sample = raw.head(32)
+    marks: set[str] = set()
+    comma_evidence = False
+    for column in sample.columns:
+        if sample[column].dtype.is_float():
+            marks.add(".")
+        elif sample[column].dtype == pl.String:
+            for value in sample[column].drop_nulls():
+                match = re.fullmatch(r"[+-]?\d+([,.])(\d+)([eE][+-]?\d+)?", value.strip())
+                if match:
+                    marks.add(match[1])
+                    comma_evidence |= match[1] == "," and (len(match[2]) != 3 or match[3] is not None)
+    return "," if marks == {","} and comma_evidence else None
 
 
 def _replace_step_time_within_step(result: AdapterResult) -> AdapterResult:

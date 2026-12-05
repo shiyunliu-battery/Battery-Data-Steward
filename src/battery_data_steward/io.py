@@ -580,6 +580,9 @@ def read_biologic_mpr(path: str | Path) -> TableReadResult:
         "raw_rows": data.height,
         "raw_columns": list(data.columns),
     }
+    loop_index = getattr(mpr, "loop_index", None)
+    if loop_index is not None:
+        metadata["biologic_mpr_loop_count"] = len(loop_index)
     for attribute in ("version", "timestamp", "techniques", "settings", "modules"):
         value = getattr(mpr, attribute, None)
         if value is None:

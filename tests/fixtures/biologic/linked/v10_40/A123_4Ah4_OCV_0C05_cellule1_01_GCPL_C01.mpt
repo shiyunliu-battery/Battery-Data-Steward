@@ -1,0 +1,12 @@
+EC-Lab ASCII FILE
+Nb header lines : 8
+Run on channel : 1 (SN 7250)
+Acquisition started on : 06/08/2018 09:58:48
+	File : A123_OCV_0C05_4Ah4_cellule1_01_GCPL_C01.mpr
+Device : VSP (SN 0344)
+EC-Lab for windows v10.40 (software)
+mode	ox/red	error	control changes	Ns changes	counter inc.	Ns	time/s	(Q-Qo)/mA.h	control/V/mA	Ewe/V	dq/mA.h	Q charge/discharge/mA.h	half cycle	Analog IN 1/V	<I>/mA	x	Q discharge/mA.h	Q charge/mA.h	Capacity/mA.h	Efficiency/%	control/V	control/mA	cycle number	P/W
+3	1	0	0	0	0	0	0.0002	0	0	3.35075879	0	0	0	24.2699089	0	0	0	0	0	XXX	XXX	XXX	0	0
+3	1	0	0	0	0	0	1.0002	0	0	3.35079718	0	0	0	24.2821293	0	0	0	0	0	XXX	XXX	XXX	0	0
+3	1	0	1	0	0	1	549.7802	284.48978715763427	0	3.59380317	0	284.48978711244973	1	24.6289234	0	-10.614696459438253	0	284.48978711244973	284.48978711244973	XXX	XXX	XXX	0	0
+3	1	0	1	0	0	1	549.7806	284.48978715763427	0	3.59386039	0	284.48978711244973	1	24.6228123	0	-10.614696459438253	0	284.48978711244973	284.48978711244973	XXX	XXX	XXX	0	0
