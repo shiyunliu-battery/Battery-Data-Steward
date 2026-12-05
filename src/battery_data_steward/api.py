@@ -103,8 +103,13 @@ def read_biologic_run(
     for segment in run.segments:
         path = segment.path
         frame, report = read_with_report(
-            path, cycler="biologic", strict=False, keep_raw=keep_raw, current_sign=current_sign,
-            repair_policy="none", time_sampling_policy="none",
+            path,
+            cycler="biologic",
+            strict=False,
+            keep_raw=keep_raw,
+            current_sign=current_sign,
+            repair_policy="none",
+            time_sampling_policy="none",
         )
         if not report.validation.valid or frame.height != report.raw_rows:
             raise ConversionError(
@@ -117,9 +122,13 @@ def read_biologic_run(
                     f"EC-Lab clocks overlap or reset at {path.name} ({previous_end} s to {start} s). "
                     "Read the techniques separately."
                 )
-            boundaries.append({
-                "previous_path": str(previous_path), "next_path": str(path), "elapsed_gap_s": start - previous_end,
-            })
+            boundaries.append(
+                {
+                    "previous_path": str(previous_path),
+                    "next_path": str(path),
+                    "elapsed_gap_s": start - previous_end,
+                }
+            )
         if previous_start and segment.technique_started and segment.technique_started < previous_start:
             raise ConversionError(f"EC-Lab technique start dates are out of program order at {path.name}.")
         previous_start = segment.technique_started or previous_start
@@ -127,12 +136,19 @@ def read_biologic_run(
 
         with path.open("rb") as raw_file:
             checksum = file_digest(raw_file, "sha256").hexdigest()
-        source_reports.append({
-            **segment.evidence(), "sha256": checksum, "output_first_row": row_offset + 1,
-            "output_last_row": row_offset + frame.height, "first_test_time_s": start, "last_test_time_s": end,
-            "provenance": [entry.to_dict() for entry in report.provenance],
-            "validation": report.validation.to_dict(), "warnings": report.warnings,
-        })
+        source_reports.append(
+            {
+                **segment.evidence(),
+                "sha256": checksum,
+                "output_first_row": row_offset + 1,
+                "output_last_row": row_offset + frame.height,
+                "first_test_time_s": start,
+                "last_test_time_s": end,
+                "provenance": [entry.to_dict() for entry in report.provenance],
+                "validation": report.validation.to_dict(),
+                "warnings": report.warnings,
+            }
+        )
         if common_provenance is None:
             common_provenance = report.provenance
         else:
@@ -163,14 +179,20 @@ def read_biologic_run(
         with run.settings.open("rb") as settings_file:
             evidence["settings_sha256"] = file_digest(settings_file, "sha256").hexdigest()
     provenance = [entry for entry in (common_provenance or []) if entry.column not in next_index]
-    provenance.extend([
-        ColumnProvenance("source_file", "EC-Lab source path"),
-        ColumnProvenance("source_record_index", "EC-Lab data row", transform="one-based within source file"),
-        ColumnProvenance("source_technique_index", "EC-Lab linked-technique number"),
-    ])
+    provenance.extend(
+        [
+            ColumnProvenance("source_file", "EC-Lab source path"),
+            ColumnProvenance(
+                "source_record_index", "EC-Lab data row", transform="one-based within source file"
+            ),
+            ColumnProvenance("source_technique_index", "EC-Lab linked-technique number"),
+        ]
+    )
     for column in next_index:
         if column in result.columns:
-            provenance.append(ColumnProvenance(column, f"source_file|source_{column}", transform="run-unique label"))
+            provenance.append(
+                ColumnProvenance(column, f"source_file|source_{column}", transform="run-unique label")
+            )
     return result, ConversionReport(
         input_path=str(run.settings or run.segments[0].path),
         output_path=None,

@@ -207,7 +207,11 @@ def _elapsed_mpt_clock(raw: pl.DataFrame, header: dict[str, Any]) -> tuple[pl.Da
     if source is None or raw[source].dtype != pl.String:
         return raw, None
     sample = raw[source].drop_nulls().head(1).to_list()
-    if not sample or not re.search(r"\d{1,2}:\d{2}:\d{2}", sample[0]) or not _parse_biologic_datetime(sample[0]):
+    if (
+        not sample
+        or not re.search(r"\d{1,2}:\d{2}:\d{2}", sample[0])
+        or not _parse_biologic_datetime(sample[0])
+    ):
         return raw, None
     origin = header.get("biologic_acquisition_started_at_raw", "")
     if not re.search(r"\d{1,2}:\d{2}:\d{2}", origin):
