@@ -365,8 +365,10 @@ inference is recorded (`date-order-inferred`). When the file cannot settle it,
 dates are read month-first with a `date-order-ambiguous` warning; set
 `"date_order": "dayfirst"` or `"monthfirst"` in a mapping profile.
 
-When several columns look like cycle counters (Maccor's `Cycle P` and `Cycle C`),
-BDS keeps the aliased one and reports the others; a chosen column that holds one
+When several columns look like cycle counters, BDS keeps the aliased one and reports
+the others. For Maccor exports with both `Cycle C` (cumulative cycle counter) and
+`Cycle P` (procedure/loop counter), `Cycle C` is read as `cycle_index` and `Cycle P`
+is reported as an alternative; a profile can still name either. A chosen column that holds one
 value while another counts up is a `cycle-column-constant` warning. Temperature
 columns that no alias names are read from header words (`Temperature Cell [degC]`
 as T1, `Temperature Chamber [degC]` as ambient) and recorded as

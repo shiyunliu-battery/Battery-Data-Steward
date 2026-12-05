@@ -158,16 +158,37 @@ def test_a_declared_date_order_is_used_without_checking(tmp_path):
 def test_a_constant_cycle_column_beside_a_counting_one_is_a_warning(tmp_path):
     source = _write(
         tmp_path,
-        "Test Time,Voltage,Current,Cycle P,Cycle C\n0,4,1,0,1\n1,4,1,0,1\n2,4,1,0,2\n3,4,1,0,3\n",
+        "Test Time,Voltage,Current,Cycle,Cycle Number\n0,4,1,0,1\n1,4,1,0,1\n2,4,1,0,2\n3,4,1,0,3\n",
     )
-    frame, report = bds.read_with_report(source, cycler="maccor")
+    frame, report = bds.read_with_report(source, cycler="generic")
     assert frame["cycle_index"].to_list() == [0, 0, 0, 0]  # the choice is reported, not changed
     (issue,) = _issues(report, "cycle-column-constant")
     assert issue.level == "warning"
-    assert issue.details["chosen"]["column"] == "Cycle P"
+    assert issue.details["chosen"]["column"] == "Cycle"
     (alternative,) = issue.details["alternatives"]
-    assert alternative == {"column": "Cycle C", "distinct": 3, "min": 1, "max": 3, "non_decreasing": True}
-    assert any("Cycle C" in warning for warning in report.warnings)
+    assert alternative == {
+        "column": "Cycle Number",
+        "distinct": 3,
+        "min": 1,
+        "max": 3,
+        "non_decreasing": True,
+    }
+    assert any("Cycle Number" in warning for warning in report.warnings)
+
+
+def test_maccor_cycle_c_is_read_before_cycle_p(tmp_path):
+    source = _write(
+        tmp_path,
+        "Test Time,Voltage,Current,Cycle P,Cycle C\n0,4,1,0,1\n1,4,1,0,1\n2,4,1,0,2\n3,4,1,0,3\n",
+    )
+    frame, report = bds.read_with_report(source, cycler="maccor")
+    assert frame["cycle_index"].to_list() == [1, 1, 2, 3]
+    assert not _issues(report, "cycle-column-constant")
+    (issue,) = _issues(report, "cycle-column-alternatives")
+    assert issue.level == "info"
+    assert issue.details["chosen"]["column"] == "Cycle C"
+    assert [item["column"] for item in issue.details["alternatives"]] == ["Cycle P"]
+    assert any(item.column == "cycle_index" and item.source == "Cycle C" for item in report.provenance)
 
 
 def test_the_cycle_column_named_in_the_profile_is_used(tmp_path):
@@ -176,9 +197,9 @@ def test_the_cycle_column_named_in_the_profile_is_used(tmp_path):
         "Test Time,Voltage,Current,Cycle P,Cycle C\n0,4,1,0,1\n1,4,1,0,2\n",
     )
     frame, report = bds.read_with_report(
-        source, cycler="maccor", profile={"columns": {"cycle_index": "Cycle C"}}
+        source, cycler="maccor", profile={"columns": {"cycle_index": "Cycle P"}}
     )
-    assert frame["cycle_index"].to_list() == [1, 2]
+    assert frame["cycle_index"].to_list() == [0, 0]
     assert not [issue for issue in report.validation.issues if issue.code.startswith("cycle-column")]
 
 

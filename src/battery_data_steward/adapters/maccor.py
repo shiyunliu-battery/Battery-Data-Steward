@@ -54,7 +54,10 @@ class MaccorAdapter(GenericAdapter):
         ),
         "voltage_v": ("Voltage", "Volts", "Voltage (V)", "Voltage(V)"),
         "current_a": ("Current", "Amps", "Current (A)", "Current(A)", "Current (mA)", "Current(mA)"),
-        "cycle_index": ("Cycle", "Cyc#", "Cycle ID", "Cycle P"),
+        # Cycle C is the cumulative cycle counter; Cycle P is a procedure/loop counter that is often 0 and can
+        # reset within a procedure, so Cycle C is preferred when both are exported. Interpretation follows the
+        # ionworksdata Maccor reader (https://docs.ionworks.com/changelog); no code was copied.
+        "cycle_index": ("Cycle", "Cyc#", "Cycle ID", "Cycle C", "Cycle P"),
         "step_index": ("Step", "Step ID"),
         "record_index": ("Rec#", "Record", "Record ID"),
         "ambient_temperature_deg_c": ("LogTemp001", "Temperature (°C)", "EVTemp (C)", "Temp 1"),

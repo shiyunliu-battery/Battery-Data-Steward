@@ -42,6 +42,15 @@ version metadata and sources without an eligible downloaded sample remain open.
   were time-limited, so both previous revisions were repeated in isolation
   with a 145-second budget. Their resulting table fingerprints match.
 
+The CSV is the original paired comparison. An [independent replay of all
+142 exact inputs](https://github.com/shiyunliu-battery/Battery-Data-Steward/pull/53#issuecomment-7431673239)
+on `10d280f96fd31555f71291499e840311a0f96054` completed with a larger
+per-file budget: 48 samples passed structural validation. `bdc_000226`
+read 198,141 rows, with the temperature channel's role still under review.
+`bdc_000401` returned 120,824 source rows and needed a declared mapping for
+its elapsed-time and measured signals. These follow-up results apply to that
+revision and those exact inputs.
+
 A time series is read with `read_with_report(strict=False)` and still has to
 pass `report.validation.valid`. This preserves diagnostics for unusable
 clocks or missing measurements. EIS inputs use `read_eis` and `validate_eis`.
@@ -53,7 +62,12 @@ does not establish that a cycle counter, experimental phase or application
 is correct. Summaries, single-channel traces, and instrument logs often
 require different downstream workflows.
 
-## Real-file changes in this follow-up
+## Verified reader behavior
+
+The EC-Lab run reader landed in [#51](https://github.com/shiyunliu-battery/Battery-Data-Steward/pull/51).
+[PR #55](https://github.com/shiyunliu-battery/Battery-Data-Steward/pull/55)
+landed the BT-Lab and EA fixes below. The audit references the full publisher
+files and their hashes.
 
 - **BT-Lab BCS-810, `bdc_000335`.** The publisher's BT-LAB settings and
   two full `.mpr` files share the acquisition timestamp and numbered
@@ -85,13 +99,104 @@ The open maintainer decisions are tracked in [BDS issue #52](https://github.com/
 
 | Case | Evidence and unresolved decision |
 | --- | --- |
-| Maccor `bdc_000305` exercise, Warwick | The CSV itself says Maccor #3 although the BDC maker field is Unknown. Both revisions validate 6,313 rows and expose a flat `Cycle P` against `Cycle C` values 1–5. Current magnitudes agree row by row; the `Md` column accounts for the expected sign changes on discharge. Declaring `columns.cycle_index: Cycle C` produces 1–5. Confirm which counter the downstream capacity calculation should use before applying this choice automatically to other Maccor exports. [Publisher source](https://doi.org/10.5281/zenodo.4032561) |
-| Chroma `bdc_000429` | The publisher table combines electrical records and spectra. Choose the measured stream and the provenance for the shared time axis. The standard EIS reader reports the invalid cells. [Publisher source](https://zenodo.org/records/23263603) |
-| Direct headerless and ambiguous imports | For example, the Gamry-published table in `bdc_000056` needs a confirmed column map. `bdc_000058` lacks a measured elapsed-time column in the selected CSV. Physical quantities and an instrument sampling rate cannot be established solely from the dataset ID. |
-| Native encoding gaps | The MF4 file in `bdc_000078` still needs a reader and channel mapping; the binary BioLogic sample `bdc_000394` uses column ID 206, which the installed Galvani backend could not decode. Confirm native channel definitions before assigning units. |
+| Maccor `bdc_000305` exercise, Warwick | The CSV itself says Maccor #3. The two audited revisions validate 6,313 rows and expose a flat `Cycle P` against `Cycle C` values 1–5. [PR #54](https://github.com/shiyunliu-battery/Battery-Data-Steward/pull/54) resolves the default for this header family: BDS chooses the varying cell counter, retains the raw columns with `keep_raw=True` and allows an explicit `Cycle P` override. [Publisher source](https://doi.org/10.5281/zenodo.4032561) |
+| Chroma `bdc_000429` | The publisher's dictionary identifies three streams in Test12. A [source-row projection](https://github.com/shiyunliu-battery/Battery-Data-Steward/issues/52#issuecomment-7437760684) yields 31 valid Gamry EIS points, 2,345 Chroma records (60 with actual current missing) and 5,807 Morphee records. Each stream retains its source indices and its own clock. Alignment across instruments remains unverified. [Publisher source](https://doi.org/10.5281/zenodo.23263603) |
+| Direct headerless and ambiguous imports | `bdc_000056` has an explicit publisher-backed mapping for the pilot spectra, shown below. `bdc_000058` lacks a measured elapsed-time column in the sampled CSV. A time-dependent calculation requires an independently supported sampling interval. |
+| Native encoding gaps | `bdc_000078` has an explicit MF4-to-table path for two verified files, shown below. Direct MF4 ingestion remains open. The BioLogic sample `bdc_000394` uses column ID 206, which the installed Galvani backend could not decode. Confirm the native channel definition before extending the reader. |
 | Historical version coverage | The vendor inventory contains manuals where accessible and marks release lists or product pages separately. Restricted historical manuals, missing version labels and untested native exports remain outside the compatibility claim. A newer vendor manual does not establish compatibility with an older export. |
 
 For a local replay, download the exact source URL and unpack the named member
 where applicable. Check the input SHA-256 before comparing results. To use a
 tested, explicit sheet or profile, pass that argument to the reader and record
 it with the output. Native BioLogic MPRs require the optional `mpr` extra.
+
+### Headerless pilot spectra in `bdc_000056`
+
+The BDC record links the first dataset release. The replayed pilot files are
+in the [publisher's v2 archive](https://doi.org/10.17632/dcbrc4zmc5.2).
+The [data paper](https://doi.org/10.1016/j.dib.2026.112573), §3.1, identifies
+the three positions as frequency, real impedance and imaginary impedance.
+The author's `Factor_CurrentAmplitude/demo01_CurrentAmplitude.m` multiplies
+both impedance columns by 1,000 when plotting in milliohms and retains the
+sign of the third column. The source values are Hz, Ω and signed Im(Z) in Ω.
+
+This explicit projection works for `MCLE3231_10mA.csv` (the CSV matrix's
+exact input) and `MCLE3231_100mA.csv`. Both validate with all 54 measured
+points and preserve the source row index through BDS's frequency sort.
+
+```python
+import bds
+import polars as pl
+
+raw = pl.read_csv(
+    "MCLE3231_10mA.csv",
+    has_header=False,
+    new_columns=["Frequency (Hz)", "Re(Z)/Ohm", "Im(Z)/Ohm"],
+).with_row_index("source_row_index")
+raw.write_csv("mapped-pilot.csv")
+spectrum = bds.read_eis("mapped-pilot.csv")
+assert bds.validate_eis(spectrum).valid
+```
+
+Keep the original file, its SHA-256 and this mapping with derived files.
+
+### Explicit workbook mapping in `bdc_000401`
+
+The sampled `LFP_C_35_B_56_SOC_5-90_Part_2-2_ID_56号.xlsx` from the
+[publisher archive](https://zenodo.org/records/21008092) has distinct
+measured and setpoint columns. The `记录层-4` sheet validates with all
+120,824 rows using `cycler="generic"`, `strict=False` and this
+`read_with_report` profile. The first recorded interval is 10 ms.
+
+```yaml
+columns:
+  record_index: 记录号
+  date_time: 绝对时间
+  voltage_v: 实际电压(V)
+  current_a: 实际电流(A)
+```
+
+### Voltage and current channels in `bdc_000078`
+
+In the [publisher's MDF 4.10 files](https://doi.org/10.5281/zenodo.13808866),
+`Entropy-Test_Cell1.mf4` and `Fast-Charge_Test_Cell4.mf4` each contain one
+`U` channel in V and one `I` channel in A. Each channel has a master time
+in seconds. The two clocks match sample for sample within each file. The
+[experimental report](https://doi.org/10.5281/zenodo.13772461) describes the
+protocol and cell positions. Check the channel identities and clocks before
+using the same extraction on another file.
+
+With `asammdf` 8.8.35 installed, the following explicit extraction validated
+1,150,617 entropy-test rows and 43,740 fast-charge rows in BDS. It preserves
+the original numeric times, including values before the entropy recording's
+start-time reference, and independently verifies their agreement.
+
+```python
+from asammdf import MDF
+import bds
+import numpy as np
+import polars as pl
+
+with MDF("Entropy-Test_Cell1.mf4") as mdf:
+    assert len(mdf.whereis("I")) == len(mdf.whereis("U")) == 1
+    current = mdf.get("I")
+    voltage = mdf.get("U")
+
+assert (voltage.unit, current.unit) == ("V", "A")
+assert np.array_equal(current.timestamps, voltage.timestamps)
+table = pl.DataFrame({
+    "Test Time (s)": voltage.timestamps,
+    "Voltage (V)": voltage.samples,
+    "Current (A)": current.samples,
+}).with_row_index("Native Sample Index")
+table.write_parquet("mf4-electrical.parquet")
+data, report = bds.read_with_report(
+    "mf4-electrical.parquet", cycler="generic", strict=False, keep_raw=True,
+)
+assert report.validation.valid
+```
+
+Record the original file hash, channel identities and MDF start time with
+this derived electrical view. Capacity, power and thermal channels are
+available separately in the original MDF. Other exports can contain
+multiple signals with the same name or use different sampling clocks.

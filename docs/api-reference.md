@@ -182,6 +182,14 @@ is divided by `electrode_area_cm2` to give ohm. A declaration that contradicts a
 labelled header (`Frequency (Hz)`, `Re(Z)/Ohm`, `Phase(rad)`) is refused, and so is a `phase_unit`
 that contradicts a phase column labelled in degrees or radians.
 
+### `read_eis_monitoring`
+
+`read_eis_monitoring(path)` returns the original monitoring rows from a native EC-Lab GEIS text export
+in source order, with a zero-based `source_row_index` in the parsed table. For this layout, documented
+GEIS monitoring records have zero frequency and zero impedance fields alongside time, voltage and
+current. `read_eis` reads the positive-frequency spectrum and warns when monitoring records are present.
+The monitoring reader returns an empty table when no such records are recognised.
+
 ### `convert_eis`
 
 ```python
@@ -201,6 +209,8 @@ Converts an EIS file and writes standardized CSV or Parquet output. The returned
 report records how the file was read as `info` issues whose `details` hold the
 structured record:
 
+- `eis-ec-lab-monitoring`: the input SHA-256 and the original parsed row ranges for the spectrum and the
+  separate monitoring records, where the EC-Lab GEIS layout supports the distinction.
 - `eis-source`: the source columns used, whether the impedance was cartesian or
   magnitude and phase, the sign in which the imaginary part was stored (`Im(Z)` or
   `-Im(Z)`), each unit and where it came from (`header`, `declared` or `assumed`),

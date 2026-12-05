@@ -18,6 +18,7 @@ from .archive import batch_sources
 from .biologic_runs import RunInputs, discover_biologic_runs
 from .eis import convert_eis as _convert_eis
 from .eis import read_eis as _read_eis
+from .eis import read_eis_monitoring as _read_eis_monitoring
 from .eis import validate_eis as _validate_eis
 from .exceptions import (
     BatteryDataStewardError,
@@ -262,6 +263,13 @@ def read_eis(
         impedance_unit=impedance_unit,
         electrode_area_cm2=electrode_area_cm2,
     )
+
+
+def read_eis_monitoring(path: str | Path) -> pl.DataFrame:
+    """Read separately recorded EC-Lab GEIS monitoring rows, or an empty frame when absent."""
+    input_path = Path(path)
+    _ensure_input_file(input_path)
+    return _read_eis_monitoring(input_path)
 
 
 def validate_eis(df: pl.DataFrame) -> ValidationReport:
