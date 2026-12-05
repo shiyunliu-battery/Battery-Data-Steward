@@ -102,7 +102,7 @@ The open maintainer decisions are tracked in [BDS issue #52](https://github.com/
 | Maccor `bdc_000305` exercise, Warwick | The CSV itself says Maccor #3. The two audited revisions validate 6,313 rows and expose a flat `Cycle P` against `Cycle C` values 1–5. [PR #54](https://github.com/shiyunliu-battery/Battery-Data-Steward/pull/54) resolves the default for this header family: BDS chooses the varying cell counter, retains the raw columns with `keep_raw=True` and allows an explicit `Cycle P` override. [Publisher source](https://doi.org/10.5281/zenodo.4032561) |
 | Chroma `bdc_000429` | The publisher's dictionary identifies three streams in Test12. A [source-row projection](https://github.com/shiyunliu-battery/Battery-Data-Steward/issues/52#issuecomment-7437760684) yields 31 valid Gamry EIS points, 2,345 Chroma records (60 with actual current missing) and 5,807 Morphee records. Each stream retains its source indices and its own clock. Alignment across instruments remains unverified. [Publisher source](https://doi.org/10.5281/zenodo.23263603) |
 | Direct headerless and ambiguous imports | `bdc_000056` has an explicit publisher-backed mapping for the pilot spectra, shown below. `bdc_000058` lacks a measured elapsed-time column in the sampled CSV. A time-dependent calculation requires an independently supported sampling interval. |
-| Native encoding gaps | `bdc_000078` has an explicit MF4-to-table path for two verified files, shown below. Direct MF4 ingestion remains open. The BioLogic sample `bdc_000394` uses column ID 206, which the installed Galvani backend could not decode. Confirm the native channel definition before extending the reader. |
+| Native encoding gaps | `bdc_000078` has an explicit MF4-to-table path for two verified files. `bdc_000394` has an alternative import path for five native spectra. The original audit sample has zero measurements. Direct MF4 and affected MPR imports remain open. |
 | Historical version coverage | The vendor inventory contains manuals where accessible and marks release lists or product pages separately. Restricted historical manuals, missing version labels and untested native exports remain outside the compatibility claim. A newer vendor manual does not establish compatibility with an older export. |
 
 For a local replay, download the exact source URL and unpack the named member
@@ -205,3 +205,20 @@ Record the original file hash, channel identities and MDF start time with
 this derived electrical view. Capacity, power and thermal channels are
 available separately in the original MDF. Other exports can contain
 multiple signals with the same name or use different sampling clocks.
+
+### BioLogic PEIS spectra in `bdc_000394`
+
+The matrix sample's `VMP data` module declares zero recorded points. Galvani
+0.5.0 reports an unsupported column ID before returning the record count.
+Five other PEIS files from the same [publisher archive](https://doi.org/10.5281/zenodo.21805277)
+have measurements and reproduce the backend error. The
+[paper](https://doi.org/10.1039/D6EB00156D) identifies BioLogic hardware and
+links to PyFlowBatt, which uses `yadg` for MPR extraction.
+
+Using `yadg` 7.0.1 with `yadg.extractors.extract("eclab.mpr", path).to_dataset()`
+on those five measured files, taking `freq` as Hz, `Re(Z)` as Ω and `-Im(Z)`
+as negated imaginary impedance in Ω gives four 54-point spectra and one
+33-point spectrum. BDS validated all 249 points after explicit projection to
+`Frequency (Hz)`, `Re(Z)/Ohm` and `-Im(Z)/Ohm`, with a zero-based source
+row index. Keep the original file and hash as evidence. The empty member
+remains an empty acquisition.
