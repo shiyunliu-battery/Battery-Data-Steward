@@ -85,12 +85,9 @@ def normalize_raw_frame(
             source = _find_symbol_column(available, label, state.used_columns)
         embedded_unit = None
         if source is None and label in {"voltage_v", "current_a"}:
-            actual_header = "U actual" if label == "voltage_v" else "I actual"
-            actual = _find_column(raw.columns, (actual_header,))
+            actual = find_embedded_actual_measurement(raw, label)
             if actual is not None:
-                embedded_unit = _measurement_unit(raw[actual], spec.unit)
-                if embedded_unit is not None:
-                    source = actual
+                source, embedded_unit = actual
         if source is None:
             continue
         series, source_unit, transform = _convert_column(
@@ -480,6 +477,16 @@ def _wall_clock_source(raw: pl.DataFrame, profile: dict[str, list[str]]) -> str 
 def _comma_clock(series: pl.Series) -> bool:
     values = series.drop_nulls().to_list()
     return bool(values) and all(_COMMA_CLOCK.fullmatch(str(value).strip()) for value in values)
+
+
+def find_embedded_actual_measurement(raw: pl.DataFrame, label: str) -> tuple[str, str] | None:
+    """Resolve generic actual-value headers only with units in the readings."""
+    actual_header = {"voltage_v": "U actual", "current_a": "I actual"}[label]
+    source = _find_column(raw.columns, (actual_header,))
+    if source is None:
+        return None
+    unit = _measurement_unit(raw[source], LABEL_TO_SPEC[label].unit)
+    return (source, unit) if unit else None
 
 
 def _measurement_unit(series: pl.Series, target: str) -> str | None:
