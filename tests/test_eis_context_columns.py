@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 
 import bds
+from battery_data_steward.io import read_table_with_metadata
 
 CONTEXT = [
     "Spectrum_ID",
@@ -23,6 +24,32 @@ CONTEXT = [
     "Sequence_Index",
     "Elapsed_Time_s",
 ]
+
+
+def test_native_ec_lab_geis_keeps_monitoring_rows_separate(tmp_path: Path) -> None:
+    source = (
+        Path(__file__).parent / "fixtures/biologic/linked/v11_36_loop/"
+        "290722_1512_BUGE189_25deg_GEIS_04_GEIS_C03.mpt"
+    )
+    raw = read_table_with_metadata(source).data
+    report = bds.convert_eis(source, tmp_path / "spectrum.parquet", format="parquet")
+    monitoring = bds.read_eis_monitoring(source)
+    assert monitoring["source_row_index"].to_list() == [0, 1]
+    assert monitoring.drop("source_row_index").equals(raw.head(2))
+    note = next(issue for issue in report.issues if issue.code == "eis-ec-lab-monitoring")
+    assert note.details is not None
+    assert note.details["monitoring_source_ranges"] == [[0, 1]]
+    assert note.details["spectrum_source_ranges"] == [[2, 3]]
+    with pytest.warns(UserWarning, match="Separated 2 EC-Lab GEIS monitoring row"):
+        spectrum = bds.read_eis(source)
+    assert spectrum["Frequency_Hz"].to_list() == raw["freq/Hz"].tail(2).to_list()
+    assert spectrum["Zre_exp_Ohm"].to_list() == raw["Re(Z)/Ohm"].tail(2).to_list()
+    assert spectrum["Zim_exp_Ohm"].to_list() == (-raw["-Im(Z)/Ohm"].tail(2)).to_list()
+
+    generic = tmp_path / "source.csv"
+    raw.write_csv(generic)
+    with pytest.raises(bds.ConversionError, match="Invalid EIS row"):
+        bds.read_eis(generic)
 
 
 def _write_long_table(path: Path, spectra: int = 4, points: int = 40, sparse_until: int = 3) -> None:

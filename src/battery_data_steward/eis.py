@@ -19,6 +19,9 @@ EIS_SCHEMA_VERSION = "eis-2026-05"
 EIS_REQUIRED_COLUMNS = ("Frequency_Hz", "Zre_exp_Ohm", "Zim_exp_Ohm")
 EIS_GENERATED_COLUMNS = (*EIS_REQUIRED_COLUMNS, "-Zim_exp_Ohm", "Phase_exp_deg")
 
+_EC_LAB_GEIS_IMPEDANCE = ("Re(Z)/Ohm", "-Im(Z)/Ohm", "|Z|/Ohm", "Phase(Z)/deg")
+_EC_LAB_GEIS_MONITORING = ("time/s", "<Ewe>/V", "<I>/mA")
+
 #: Frequency units a caller may declare for a column whose header names none.
 FREQUENCY_UNITS = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "mHz": 1e-3}
 #: Impedance units a caller may declare; values are multiplied by the factor to give ohm.
@@ -274,15 +277,94 @@ def _read_eis(
     phase_unit: str | None,
     units: _Units,
     notes: list[ValidationIssue],
+    report_monitoring: bool = False,
 ) -> pl.DataFrame:
     result = read_table_with_metadata(input_path, options={"sheet": sheet, "excel_sheets": "eis"})
     for key in ("empty_rows_skipped", "repeated_headers_skipped"):
         count = result.metadata.get(key, 0)
         if count:
             warnings.warn(f"EIS input cleanup: {key}={count}.", UserWarning, stacklevel=3)
+    raw = result.data
+    monitoring = _ec_lab_geis_monitoring_mask(input_path, raw)
+    if monitoring is not None:
+        monitor_rows = monitoring.arg_true().to_list()
+        spectrum_rows = (~monitoring).arg_true().to_list()
+        message = (
+            f"Separated {len(monitor_rows)} EC-Lab GEIS monitoring row(s) from the measured spectrum. "
+            "Read them with read_eis_monitoring()."
+        )
+        if report_monitoring:
+            with input_path.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            notes.append(
+                ValidationIssue(
+                    "info",
+                    "eis-ec-lab-monitoring",
+                    message,
+                    details={
+                        "input_sha256": digest,
+                        "monitoring_rows": len(monitor_rows),
+                        "row_numbering": "zero-based inclusive ranges in the parsed source table",
+                        "monitoring_source_ranges": _row_ranges(monitor_rows),
+                        "spectrum_source_ranges": _row_ranges(spectrum_rows),
+                    },
+                )
+            )
+        else:
+            warnings.warn(message, UserWarning, stacklevel=3)
+        raw = raw.filter(~monitoring)
     generated: dict[str, dict[str, str]] = {}
-    raw = _add_frequency_values_from_sibling(input_path, result.data, notes, generated)
+    raw = _add_frequency_values_from_sibling(input_path, raw, notes, generated)
     return _normalize_eis_frame(raw, phase_unit=phase_unit, units=units, notes=notes, generated=generated)
+
+
+def _ec_lab_geis_monitoring_mask(path: Path, raw: pl.DataFrame) -> pl.Series | None:
+    """Recognize the native GEIS layout that records electrical samples without a frequency."""
+    columns = ("freq/Hz", *_EC_LAB_GEIS_IMPEDANCE, *_EC_LAB_GEIS_MONITORING)
+    if path.suffix.lower() != ".mpt" or not set(columns).issubset(raw.columns):
+        return None
+    numeric = raw.select(pl.col(columns).cast(pl.Float64, strict=False))
+    frequency = numeric["freq/Hz"]
+    zero = frequency == 0
+    if not zero.any() or not (frequency > 0).any():
+        return None
+    with path.open("rb") as source:
+        if source.readline().strip().lower() != b"ec-lab ascii file":
+            return None
+        if not any(
+            line.strip().lower() == b"galvano electrochemical impedance spectroscopy"
+            for line in (source.readline() for _ in range(6))
+        ):
+            return None
+    valid_frequencies = (frequency.is_finite() & (frequency >= 0)).fill_null(False)
+    impedance = pl.col(_EC_LAB_GEIS_IMPEDANCE)
+    valid_monitoring = numeric.select(
+        pl.all_horizontal(impedance.eq(0), pl.col(_EC_LAB_GEIS_MONITORING).is_finite())
+        .fill_null(False)
+        .alias("valid")
+    )["valid"]
+    if not valid_frequencies.all() or not valid_monitoring.filter(zero.fill_null(False)).all():
+        return None
+    return zero
+
+
+def _row_ranges(rows: list[int]) -> list[list[int]]:
+    spans: list[list[int]] = []
+    for row in rows:
+        if spans and row == spans[-1][1] + 1:
+            spans[-1][1] = row
+        else:
+            spans.append([row, row])
+    return spans
+
+
+def read_eis_monitoring(path: Path) -> pl.DataFrame:
+    """Return original GEIS monitoring columns in source order, with a zero-based source row index."""
+    raw = read_table_with_metadata(path, options={"excel_sheets": "eis"}).data
+    monitoring = _ec_lab_geis_monitoring_mask(path, raw)
+    if monitoring is None:
+        return pl.DataFrame()
+    return raw.with_row_index("source_row_index").filter(monitoring)
 
 
 def convert_eis(
@@ -306,7 +388,14 @@ def convert_eis(
     notes: list[ValidationIssue] = []
     with warnings.catch_warnings(record=True) as notices:
         warnings.simplefilter("always", UserWarning)
-        df = _read_eis(Path(input_path), sheet=sheet, phase_unit=phase_unit, units=units, notes=notes)
+        df = _read_eis(
+            Path(input_path),
+            sheet=sheet,
+            phase_unit=phase_unit,
+            units=units,
+            notes=notes,
+            report_monitoring=True,
+        )
     report = validate_eis(df)
     report.issues.extend(notes)
     report.issues.extend(
