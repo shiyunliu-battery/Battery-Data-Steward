@@ -360,6 +360,30 @@ Use a profile from the CLI:
 bds convert lab_export.csv normalized.bds.csv --cycler generic --profile profile.json
 ```
 
+### ASAM MDF 4 channel selection
+
+Install `battery-data-steward[mdf]` to read explicitly selected channels from
+`.mf4` files. For the CALB test data in BDC `bdc_000078`, for example:
+
+```json
+{
+  "mdf_channels": {
+    "voltage_v": "U",
+    "current_a": "I"
+  }
+}
+```
+
+The two channels must provide physical values in volts and amperes on an
+identical native time grid. A repeated channel name needs its zero-based
+address, such as `{"name": "I", "group": 1, "index": 1}`.
+The conversion report records the selected channel addresses and the MDF
+start time. The reader preserves the native elapsed times, including
+pre-trigger samples with negative time offsets.
+Source-invalid samples keep their timestamps and are null in the canonical
+voltage or current column. Use `strict=False, keep_raw=True` to review the
+original values and invalidity flags.
+
 ## Intake Ambiguities and Accumulator Summaries
 
 Dotted dates such as `01.02.2023` are parsed day-first. For slash-separated

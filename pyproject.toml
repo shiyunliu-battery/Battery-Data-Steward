@@ -43,9 +43,10 @@ Documentation = "https://github.com/shiyunliu-battery/Battery-Data-Steward#readm
 yaml = ["PyYAML>=6.0"]
 matlab = ["scipy>=1.10", "h5py>=3.8"]
 mpr = ["galvani>=0.5"]
+mdf = ["asammdf>=8.8.35,<9"]
 report = ["reportlab>=4.0"]
 test = ["pytest>=8.0", "pytest-cov>=5.0", "PyYAML>=6.0", "scipy>=1.10", "h5py>=3.8"]
-dev = ["build>=1.2", "twine>=5.0", "pytest>=8.0", "pytest-cov>=5.0", "PyYAML>=6.0", "scipy>=1.10", "h5py>=3.8", "galvani>=0.5", "reportlab>=4.0", "ruff>=0.8", "mypy>=1.0", "pip-audit>=2.7"]
+dev = ["build>=1.2", "twine>=5.0", "pytest>=8.0", "pytest-cov>=5.0", "PyYAML>=6.0", "scipy>=1.10", "h5py>=3.8", "galvani>=0.5", "asammdf>=8.8.35,<9", "reportlab>=4.0", "ruff>=0.8", "mypy>=1.0", "pip-audit>=2.7"]
 
 [project.scripts]
 bds = "battery_data_steward.cli:main"

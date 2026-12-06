@@ -20,6 +20,7 @@ import pandas as pd
 import polars as pl
 
 from .exceptions import UnsupportedFeatureError, UnsupportedFormatError
+from .mdf import mdf4_signature, read_mdf4
 
 DEFAULT_ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "gb18030", "latin-1")
 logger = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ def read_text(path: str | Path, encodings: tuple[str, ...] = DEFAULT_ENCODINGS) 
 
 def sample_text(path: str | Path, limit: int = 65536) -> str:
     path = Path(path)
+    if path.suffix.lower() == ".mf4":
+        return f"ASAM MDF {mdf4_signature(path) or 'unrecognized'}"[:limit]
     if path.suffix.lower() == ".xlsx":
         try:
             return sample_xlsx(path, limit=limit)
@@ -171,6 +174,9 @@ def read_table_with_metadata(
         return read_biologic_mpr(path)
     if suffix == ".dta":
         return read_gamry_dta(path)
+    if suffix == ".mf4":
+        data, metadata = read_mdf4(path, options.get("mdf_channels"))
+        return TableReadResult(data, metadata)
     if suffix in {".xlsx", ".xls"}:
         return read_excel_with_metadata(
             path,

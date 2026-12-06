@@ -11,6 +11,7 @@ from .adapters.normalization import find_embedded_actual_measurement
 from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
 from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
+from .mdf import mdf4_signature
 from .schema import CANONICAL_COLUMNS, canonical_label_for, symbol_label
 
 
@@ -74,6 +75,17 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
     input_path = Path(path)
     suffix = input_path.suffix.lower()
     name = input_path.name.lower()
+    if suffix == ".mf4":
+        version = mdf4_signature(input_path)
+        if version is not None:
+            return DataKindResult(
+                "unknown",
+                0.9,
+                "ASAM MDF container requires electrical channel selection",
+                str(input_path),
+                {"mdf_version": version},
+            )
+        return DataKindResult("unsupported", 0.95, "Unrecognized ASAM MDF 4 file header", str(input_path))
     if suffix in UNSUPPORTED_SUFFIXES:
         return DataKindResult(
             "unsupported",
