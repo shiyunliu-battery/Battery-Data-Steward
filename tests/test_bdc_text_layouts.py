@@ -207,3 +207,60 @@ def test_eis_with_bracketed_cartesian_units_uses_the_measured_components(tmp_pat
     assert evidence["columns"] == {"frequency": "EISFreq[Hz]", "real": "Zre[Ohm]", "imaginary": "Zim[Ohm]"}
     assert evidence["frequency_unit_source"] == evidence["impedance_unit_source"] == "header"
     assert evidence["outputs"]["Phase_exp_deg"]["kind"] == "computed"
+
+
+# Columns of the KIT battery-ageing pulse files in BDC v02.12.2026 bdc_000184 (cell_plsv2_*.csv). The authors'
+# example scripts (energystatusdata/bat-age-data-scripts) define v_raw_V/i_raw_A as cell voltage and current
+# and use absolute timestamps for every record family except log_age, whose timestamp_s counts seconds from
+# the start of the experiment.
+_KIT_PULSE_HEADER = "timestamp_s;timestamp_origin;seq_nr;v_raw_V;i_raw_A"
+
+
+def _kit_pulse(path, first_timestamp):
+    rows = [
+        (first_timestamp + offset, n, 3.34 + 0.01 * n, 0.8 if n else 0.0)
+        for n, offset in enumerate((0.0, 0.001, 0.003, 0.010, 0.2))
+    ]
+    path.write_text(
+        _KIT_PULSE_HEADER + "\n" + "".join(f"{t:.3f};1;{n};{v:.4f};{i:.4f}\n" for t, n, v, i in rows),
+        encoding="utf-8",
+    )
+
+
+def test_seconds_timestamp_with_calendar_values_is_the_utc_clock(tmp_path):
+    path = tmp_path / "cell_plsv2_P001_1_S01_C10.csv"
+    _kit_pulse(path, 1_665_659_591.0)
+
+    data, report = bds.read_with_report(path, strict=False)
+
+    assert report.validation.valid
+    assert data["unix_time_s"][0] == pytest.approx(1_665_659_591.0)
+    # Unix seconds near 1.7e9 carry about 2e-7 s of float64 resolution, far below the 1 ms of the source.
+    assert data["test_time_s"].to_list() == pytest.approx([0.0, 0.001, 0.003, 0.010, 0.2], abs=1e-6)
+    source = {p.column: (p.source, p.transform) for p in report.provenance}
+    assert source["unix_time_s"][0] == "timestamp_s"
+    assert source["test_time_s"] == ("unix_time_s", "derived elapsed seconds from timestamp")
+
+
+def test_seconds_timestamp_counting_from_an_experiment_start_is_not_read_as_a_date(tmp_path):
+    path = tmp_path / "cell_log_age.csv"
+    _kit_pulse(path, 2_592_000.0)  # 30 days after the start, as in the authors' log_age example
+
+    data, report = bds.read_with_report(path, strict=False)
+
+    assert "unix_time_s" not in data.columns
+    assert any(issue.code == "missing-required-column" for issue in report.validation.issues)
+
+
+def test_a_recorded_test_time_takes_precedence_over_a_seconds_timestamp(tmp_path):
+    path = tmp_path / "both.csv"
+    path.write_text(
+        "Test Time (s),timestamp_s,Voltage (V),Current (A)\n0,1665659591,3.4,0\n1,1665659592,3.5,1\n",
+        encoding="utf-8",
+    )
+
+    _data, report = bds.read_with_report(path, strict=False)
+
+    source = {p.column: p.source for p in report.provenance}
+    assert source["test_time_s"] == "Test Time (s)"
+    assert source.get("unix_time_s") != "timestamp_s"

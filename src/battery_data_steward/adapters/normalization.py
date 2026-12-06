@@ -131,6 +131,7 @@ def normalize_raw_frame(
     _split_undirected_accumulators(
         output, raw, state, status_aliases=aliases.get("status", ()), decimal_separator=decimal_separator
     )
+    _map_epoch_seconds_timestamp(output, raw, state, decimal_separator=decimal_separator)
     _derive_datetime_columns(output, raw, state, date_order=date_order)
     _derive_test_time(output, state)
     raw_current = output.get("current_a")
@@ -928,6 +929,55 @@ def _counter_stats(series: pl.Series, *, decimal_separator: str | None = None) -
         "non_decreasing": all(b >= a for a, b in pairwise(whole)),
         "values": tuple(whole),
     }
+
+
+# A header that names a timestamp and states seconds: ``timestamp_s``, ``Timestamp [s]``, ``timestamp (s)``,
+# ``timestamp / s``. Whether its values are a calendar clock or seconds since some start is not in the header.
+_TIMESTAMP_SECONDS_HEADER = re.compile(
+    r"\s*timestamp\s*(?:_\s*s|\[\s*s\s*\]|\(\s*s\s*\)|/\s*s)\s*", re.IGNORECASE
+)
+# Unix seconds of 1990-01-01 and 2100-01-01 UTC: values outside cannot be a calendar date of a battery test.
+_EPOCH_SECONDS_RANGE = (631_152_000.0, 4_102_444_800.0)
+
+
+def _map_epoch_seconds_timestamp(
+    output: dict[str, pl.Series],
+    raw: pl.DataFrame,
+    state: NormalizationState,
+    *,
+    decimal_separator: str | None = None,
+) -> None:
+    """Read a seconds timestamp as the UTC clock when nothing else gives the time and its values are dates.
+
+    Only used when no test-time and no wall-clock column was found. The values must all lie between
+    1990 and 2100 as Unix seconds; otherwise they may be seconds since the start of an experiment, and the
+    column is left unmapped as before.
+    """
+    if "test_time_s" in output or "unix_time_s" in output or "date_time" in output:
+        return
+    candidates = [
+        column
+        for column in raw.columns
+        if column not in state.used_columns and _TIMESTAMP_SECONDS_HEADER.fullmatch(str(column))
+    ]
+    if len(candidates) != 1:
+        return
+    source = candidates[0]
+    values = _float_series(raw[source], decimal_separator=decimal_separator)
+    finite = [float(v) for v in values.to_list() if v is not None and math.isfinite(float(v))]
+    low, high = _EPOCH_SECONDS_RANGE
+    if not finite or not all(low <= v <= high for v in finite):
+        return
+    output["unix_time_s"] = values.cast(pl.Float64).alias("unix_time_s")
+    state.used_columns.add(source)
+    state.provenance.append(
+        ColumnProvenance(
+            "unix_time_s",
+            source,
+            source_unit="s",
+            transform="numeric Unix seconds; every value is a 1990-2100 calendar time",
+        )
+    )
 
 
 def _derive_test_time(output: dict[str, pl.Series], state: NormalizationState) -> None:
