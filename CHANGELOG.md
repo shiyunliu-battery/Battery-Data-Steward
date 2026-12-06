@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Digatron CSV exports are read by a `digatron` adapter. The information block is kept in
+  `metadata.source_context`; `Prog Time`, `Step Time`, `Step`, `Cycle`, `Voltage`, `Current`,
+  `Watt` and `LogTemp001` (channel T1, read as degrees Celsius) are mapped only with the units
+  checked on public exports, and any other unit stops the read. Charge and discharge capacity and
+  energy per step come from the running counters `AhAccu` and `WhAccu`, each step checked against
+  the integral of current or power (`metadata.digatron.counter_checks`). Columns without a name
+  and the programme-start placeholder record are reported, not read. The exported current is
+  kept as measured (charge positive) and counted against `CHA`/`DCH`; the status `PAU` is read
+  as rest.
+
 - NEWARE clock reports identify record-sheet headers in `metadata.source_columns`
   and trace generated clock columns to their inputs in `metadata.derived_clock_columns`.
   Older consumers can still read `metadata.raw_columns` as the adapter's input
