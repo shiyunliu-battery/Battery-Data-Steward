@@ -183,3 +183,27 @@ def test_a_header_only_impedance_table_is_still_eis(tmp_path):
     path.write_text("Frequency (Hz),Z' (Ohm),Z'' (Ohm)\n", encoding="utf-8")
 
     assert bds.detect_kind(path).kind == "eis"
+
+
+def test_eis_with_bracketed_cartesian_units_uses_the_measured_components(tmp_path):
+    # Headers from the TU Berlin bdc_000074 archive, doi:10.14279/depositonce-25036.
+    path = tmp_path / "spectrum.csv"
+    path.write_text(
+        "EISFreq[Hz],Zabs[Ohm],Phase[°],Zre[Ohm],Zim[Ohm]\n"
+        "1,0.141421356,2.35619449,0.10,-0.10\n"
+        "10,0.05,1.57079633,0.05,0\n",
+        encoding="utf-8",
+    )
+    assert bds.detect_kind(path).kind == "eis"
+    frame = bds.read_eis(path)
+    assert frame["Frequency_Hz"].to_list() == [10.0, 1.0]
+    assert frame["Zre_exp_Ohm"].to_list() == [0.05, 0.10]
+    assert frame["Zim_exp_Ohm"].to_list() == [0.0, -0.10]
+    assert frame["Phase_exp_deg"].to_list() == [0.0, -45.0]
+    assert frame["Phase[°]"].to_list() == [1.57079633, 2.35619449]
+
+    report = bds.convert_eis(path, tmp_path / "out.csv")
+    evidence = next(issue.details for issue in report.issues if issue.code == "eis-source")
+    assert evidence["columns"] == {"frequency": "EISFreq[Hz]", "real": "Zre[Ohm]", "imaginary": "Zim[Ohm]"}
+    assert evidence["frequency_unit_source"] == evidence["impedance_unit_source"] == "header"
+    assert evidence["outputs"]["Phase_exp_deg"]["kind"] == "computed"
