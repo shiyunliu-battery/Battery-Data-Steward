@@ -19,6 +19,7 @@ from .neware import NewareAdapter
 from .novonix import NovonixAdapter
 from .pec import PecAdapter
 from .repower import RepowerAdapter
+from .scienlab import ScienlabAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ _ADAPTERS: tuple[Adapter, ...] = (
     RepowerAdapter(),
     PecAdapter(),
     NovonixAdapter(),
+    ScienlabAdapter(),
     BasytecAdapter(),
     LandtAdapter(),
     GenericAdapter(),
