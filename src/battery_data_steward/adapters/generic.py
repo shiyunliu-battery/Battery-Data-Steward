@@ -14,11 +14,11 @@ from .base import Adapter, AdapterResult
 
 class GenericAdapter(Adapter):
     id = "generic"
-    display_name = "Generic CSV/Excel/MATLAB/Parquet"
+    display_name = "Generic CSV/Excel/MATLAB/Parquet/MDF"
     adapter_version = "1"
     support_tier = "fixture-backed"
     evidence_tier = "unit-test-backed"
-    extensions = (".csv", ".txt", ".tsv", ".xlsx", ".xls", ".mat", ".parquet")
+    extensions = (".csv", ".txt", ".tsv", ".xlsx", ".xls", ".mat", ".parquet", ".mf4")
     signatures = ("voltage", "current", "time")
     column_aliases: dict[str, tuple[str, ...]] = {}
 

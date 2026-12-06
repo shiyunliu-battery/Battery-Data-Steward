@@ -84,6 +84,9 @@ def get_adapter(
 def detect_adapter(path: str | Path) -> DetectionResult:
     path = Path(path)
     sample = sample_text(path)
+    if path.suffix.lower() == ".mf4":
+        confidence = 0.98 if sample.startswith("ASAM MDF 4.") else 0.0
+        return DetectionResult("generic", confidence, sample, path=str(path))
     candidates = []
     best: DetectionResult | None = None
     for adapter in _ADAPTERS:

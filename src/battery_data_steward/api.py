@@ -375,6 +375,7 @@ def read_with_report(
             "sheet": sheet,
             "encoding": profile_data.get("encoding"),
             "allow_headerless": bool(profile_column_map(profile_data)),
+            "mdf_channels": profile_data.get("mdf_channels"),
         }
         detection = detect_adapter(input_path)
         if cycler is None or cycler == "auto":
@@ -828,6 +829,7 @@ _BATCH_INPUT_SUFFIXES = {
     ".mpt",
     ".mpr",
     ".dta",
+    ".mf4",
     ".mat",
     ".parquet",
     ".zip",
