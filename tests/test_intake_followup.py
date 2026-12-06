@@ -36,6 +36,28 @@ def test_publisher_step_dependent_sampling_checks_each_stable_interval():
     )
 
 
+def test_missing_points_report_how_many_cross_a_step_boundary():
+    # The pattern of BDC bdc_000309: every step logs at 1 s and recordings are concatenated with a pause of
+    # a day between them. The count is unchanged; the report says which points lie across the boundary.
+    times = [0.0, 1.0, 2.0, 3.0, 4.0, 86_404.0, 86_405.0, 86_406.0, 86_408.0, 86_409.0]
+    frame = pl.DataFrame({"test_time_s": times, "step_index": [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]})
+
+    result = apply_time_sampling_policy(frame, policy="warn")
+
+    assert result.metadata["interval_source"] == "inferred-global"
+    assert result.metadata["missing_points"] == 86_400
+    assert result.metadata["boundary_points"] == 86_399
+    assert (
+        "86399 of them lie in interval(s) that cross a cycle or step boundary and 1 within"
+        in result.warnings[0]
+    )
+
+    no_steps = apply_time_sampling_policy(frame.drop("step_index"), policy="warn")
+    assert no_steps.metadata["missing_points"] == 86_400
+    assert no_steps.metadata["boundary_points"] == 0
+    assert "cross a cycle or step boundary" not in no_steps.warnings[0]
+
+
 @pytest.mark.parametrize("status", ["Dynamic", "Delay", "DCIR", "Control"])
 def test_unknown_status_does_not_change_current(status, tmp_path):
     source = tmp_path / "drive.csv"
