@@ -543,6 +543,47 @@ def test_gamry_dta_zcurve_converts_to_eis(tmp_path):
     assert bds.validate_eis(df).valid
 
 
+@pytest.mark.parametrize(("experiment", "current"), [("CHARGE", 0.3), ("DISCHARGE", -0.3)])
+def test_gamry_dta_power_curve_uses_recorded_voltage_and_current(tmp_path, experiment, current):
+    raw = tmp_path / f"power_{experiment}.DTA"
+    raw.write_text(
+        f"EXPLAIN\nTAG\tPWR800_{experiment}\n"
+        "CURVE\tTABLE\t2\n"
+        "\tPt\tT\tVf\tIm\tVu\tPwr\tOver\n"
+        "\t#\ts\tV\tA\tV\tW\tbits\n"
+        f"\t0\t0.001667\t3.2\t{current}\t0\t{3.2 * current}\t...h......a\n"
+        f"\t1\t1.001667\t3.1\t{current}\t0\t{3.1 * current}\t............\n"
+        "EXPERIMENTABORTED\tFALSE\n",
+        encoding="utf-8",
+    )
+
+    assert bds.detect_kind(raw).kind == "timeseries"
+    frame, report = bds.read_with_report(raw, keep_raw=True)
+
+    assert report.cycler == "gamry"
+    assert report.validation.valid
+    assert frame["test_time_s"].to_list() == [0.001667, 1.001667]
+    assert frame["record_index"].to_list() == [0, 1]
+    assert frame["voltage_v"].to_list() == [3.2, 3.1]
+    assert frame["current_a"].to_list() == [current, current]
+    assert frame["raw:Over"].to_list() == ["...h......a", "............"]
+    assert report.metadata["gamry_curve_units"]["Vf"] == "V"
+    assert next(p for p in report.provenance if p.column == "voltage_v").source == "Vf"
+
+
+def test_gamry_dta_power_curve_refuses_incomplete_table(tmp_path):
+    raw = tmp_path / "truncated.DTA"
+    raw.write_text(
+        "EXPLAIN\nTAG\tPWR800_DISCHARGE\n"
+        "CURVE\tTABLE\t3\n\tPt\tT\tVf\tIm\tPwr\n\t#\ts\tV\tA\tW\n"
+        "\t0\t1\t3.2\t-0.3\t-0.96\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(bds.ConversionError, match="declares 3 points but contains 1 rows"):
+        bds.read_with_report(raw, strict=False)
+
+
 def test_repower_csv_aliases_convert(tmp_path):
     raw = tmp_path / "repower.csv"
     raw.write_text(

@@ -117,6 +117,14 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
             str(input_path),
             {"columns": columns},
         )
+    if experiment := result.metadata.get("gamry_experiment"):
+        return DataKindResult(
+            "timeseries",
+            0.98,
+            f"Gamry Framework {experiment} power curve",
+            str(input_path),
+            {"columns": columns, "gamry_experiment": experiment},
+        )
     if _looks_like_unsupported_table(columns):
         return DataKindResult(
             "unsupported",

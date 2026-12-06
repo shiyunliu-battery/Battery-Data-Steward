@@ -12,6 +12,7 @@ from .arbin import ArbinAdapter
 from .base import Adapter
 from .basytec import BasytecAdapter
 from .biologic import BiologicAdapter
+from .gamry import GamryAdapter
 from .generic import GenericAdapter
 from .landt import LandtAdapter
 from .maccor import MaccorAdapter
@@ -28,6 +29,7 @@ _ADAPTERS: tuple[Adapter, ...] = (
     ArbinAdapter(),
     MaccorAdapter(),
     BiologicAdapter(),
+    GamryAdapter(),
     RepowerAdapter(),
     PecAdapter(),
     NovonixAdapter(),
