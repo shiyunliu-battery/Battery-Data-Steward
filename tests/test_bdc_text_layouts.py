@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 import bds
+from battery_data_steward.exceptions import InconsistentSourceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bdc_text"
 
@@ -60,6 +61,25 @@ def test_pack_voltage_is_distinct_from_individual_cell_measurements(tmp_path):
     assert original["current_a"].to_list() == [0.0008, 4.6]
 
 
+def test_chinese_absolute_clock_drives_elapsed_time_across_a_step_reset(tmp_path):
+    source = tmp_path / "records.csv"
+    source.write_text(
+        "记录号,绝对时间,相对时间(h:min:s.ms),实际电压(V),实际电流(A)\n"
+        "1,2024-12-31 23:59:59.990,00:00:00.000,3.1,0\n"
+        "2,2025-01-01 00:00:00.000,00:00:00.010,3.2,0.6\n"
+        "3,2025-01-01 00:00:00.010,00:00:00.000,3.3,0\n",
+        encoding="utf-8",
+    )
+
+    assert bds.detect_kind(source).kind == "timeseries"
+    data, report = bds.read_with_report(source, cycler="generic")
+
+    assert report.validation.valid
+    assert data["record_index"].to_list() == [1, 2, 3]
+    assert data["test_time_s"].to_list() == pytest.approx([0.0, 0.01, 0.02], abs=2e-7)
+    assert next(p for p in report.provenance if p.column == "date_time").source == "绝对时间"
+
+
 @pytest.mark.parametrize("profile", [None, {"columns": {"date_time": "time"}}])
 def test_calendar_clock_is_not_used_as_a_duration(profile):
     frame, report = bds.read_with_report(FIXTURES / "bdc_000435.csv", profile=profile)
@@ -68,3 +88,33 @@ def test_calendar_clock_is_not_used_as_a_duration(profile):
     assert frame["test_time_s"].head(3).to_list() == [0.0, 1.0, 2.0]
     assert frame["voltage_v"][0] == pytest.approx(42.847)
     assert next(p for p in report.provenance if p.column == "test_time_s").source == "unix_time_s"
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_bitrode_footer_is_validated_and_preserved_as_source_evidence(tmp_path, count):
+    source = tmp_path / "test_export.csv"
+    source.write_text(
+        "Test Name, A123 test\n"
+        "Total Time,Current,Voltage,Instantaneous Amps,Instantaneous Volts,Data Acquisition Flag,\n"
+        "1,0,3.29,0,3.30,S,\n2,1,3.30,0.98,3.31,Q,\n"
+        f"Total Number of Data Lines in the Database: {count:010d}\n",
+        encoding="utf-8",
+    )
+    if count == 3:
+        with pytest.raises(InconsistentSourceError, match="declares 3 data rows"):
+            bds.read_with_report(source, strict=False)
+        return
+
+    data, report = bds.read_with_report(source, current_sign="preserve", keep_raw=True)
+
+    assert report.validation.valid
+    assert data["current_a"].to_list() == [0.0, 0.98]
+    assert data["voltage_v"].to_list() == [3.30, 3.31]
+    assert data["raw:Data Acquisition Flag"].to_list() == ["S", "Q"]
+    assert data["raw:Current"].to_list() == [0, 1]
+    assert data["raw:Voltage"].to_list() == [3.29, 3.30]
+    assert report.metadata["source_context"]["bitrode_footer"] == {
+        "source_line": 5,
+        "declared_rows": 2,
+        "text": "Total Number of Data Lines in the Database: 0000000002",
+    }
