@@ -912,6 +912,8 @@ def _extend_quality_warnings(warnings: list[str], checks: dict[str, Any]) -> Non
 # report fields that carry evidence read from the source; user metadata cannot replace them, and a report
 # that has any of them is written as JSON beside the export
 _SOURCE_EVIDENCE_KEYS = (
+    "source_columns",
+    "derived_clock_columns",
     "step_capacity_check",
     "neware_timestamp_ties",
     "source_context",

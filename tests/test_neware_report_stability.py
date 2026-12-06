@@ -17,6 +17,7 @@ formats unchanged:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -91,3 +92,31 @@ def test_a_layout_with_all_three_clocks_keeps_all_three():
         "Source Step Time",
         "Source Wall Time",
     ]
+
+
+def test_report_traces_generated_clocks_to_original_record_headers(tmp_path):
+    path = FIXTURES / "record_capacity_cutoff_tie.xlsx"
+    output = tmp_path / "converted.csv"
+    report = bds.convert(
+        path,
+        output,
+        cycler="neware",
+        keep_raw=True,
+        metadata={"source_columns": ["overridden"], "derived_clock_columns": {}},
+    )
+    headings = report.metadata["source_columns"]
+    assert {"Total Time", "Time", "Date"} <= set(headings)
+    clocks = report.metadata["derived_clock_columns"]
+    assert set(clocks).isdisjoint(headings)
+    assert set(clocks) <= set(report.metadata["raw_columns"])
+    sources = {item.column: item.source for item in report.provenance}
+    assert sources["Source Elapsed Time"] == "Total Time"
+    assert sources["Source Step Time"] == "Time"
+    assert sources["Source Wall Time"] == "Date"
+    assert sources["Source Time Tie"] == report.metadata["test_time_source"]
+    assert bds.explain(path, cycler="neware").source_columns == headings
+
+    saved = json.loads(output.with_suffix(".csv.conversion-report.json").read_text(encoding="utf-8"))
+    assert saved["metadata"]["derived_clock_columns"] == clocks
+    ties = saved["metadata"]["neware_timestamp_ties"]["pairs"]
+    assert any((tie["first_record"], tie["last_record"]) == ("7940", "7941") for tie in ties)

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- NEWARE clock reports identify record-sheet headers in `metadata.source_columns`
+  and trace generated clock columns to their inputs in `metadata.derived_clock_columns`.
+  Older consumers can still read `metadata.raw_columns` as the adapter's input
+  frame column list.
+
 ## 0.7.7 - 2026-12-05
 
 - Retain both directional capacity or energy columns when an explicit source

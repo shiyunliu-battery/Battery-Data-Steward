@@ -273,7 +273,7 @@ def _safe_detect(path: Path) -> dict[str, Any] | None:
 
 
 def _source_columns(metadata: dict[str, Any], fallback: list[str]) -> list[str]:
-    columns = metadata.get("raw_columns")
+    columns = metadata.get("source_columns", metadata.get("raw_columns"))
     if isinstance(columns, list):
         return [str(column) for column in columns]
     return fallback
