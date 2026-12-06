@@ -429,28 +429,44 @@ def read_excel_with_metadata(
             },
         )
 
-    sheets = pd.read_excel(path, sheet_name=None)
-    frames: list[tuple[str, pd.DataFrame]] = []
-    for name, df in sheets.items():
-        if str(name).lower() in {"info", "metadata", "readme"} or df.empty:
-            continue
-        frames.append((str(name), df))
-    if not frames:
-        return TableReadResult(
-            pl.DataFrame(),
-            {
-                "source_format": path.suffix.lower().lstrip("."),
-                "backend": "pandas",
-                "sheet_names": list(sheets),
-                "selected_sheets": [],
-            },
-        )
+    # Sheet selection uses the header and the first rows of each sheet (_SHEET_SAMPLE_ROWS, as
+    # _score_excel_sheet reads) and whether the sheet holds any data. A sample answers both unless its rows are
+    # all blank; only then, and for the selected sheet, is a sheet parsed in full. The workbook is opened once.
+    full_sheets: dict[Any, pd.DataFrame] = {}
+    with pd.ExcelFile(path) as workbook:
+        sheets: dict[Any, pd.DataFrame] = {}
+        for name in workbook.sheet_names:
+            sample = pd.read_excel(workbook, sheet_name=name, nrows=_SHEET_SAMPLE_ROWS)
+            if sample.empty:
+                sample = full_sheets[name] = pd.read_excel(workbook, sheet_name=name)
+            sheets[name] = sample
+        frames: list[tuple[str, pd.DataFrame]] = []
+        for name, df in sheets.items():
+            if str(name).lower() in {"info", "metadata", "readme"} or df.empty:
+                continue
+            frames.append((str(name), df))
+        if not frames:
+            return TableReadResult(
+                pl.DataFrame(),
+                {
+                    "source_format": path.suffix.lower().lstrip("."),
+                    "backend": "pandas",
+                    "sheet_names": list(sheets),
+                    "selected_sheets": [],
+                },
+            )
 
-    scored = [(name, df, _score_excel_sheet(df)) for name, df in frames]
-    selected = (
-        scored[0] if sheet_policy == "first" else _select_excel_sheet(path, scored, sheet_policy=sheet_policy)
-    )
-    selected_df, excel_header_row = _prepare_excel_dataframe(selected[1])
+        scored = [(name, df, _score_excel_sheet(df)) for name, df in frames]
+        selected = (
+            scored[0]
+            if sheet_policy == "first"
+            else _select_excel_sheet(path, scored, sheet_policy=sheet_policy)
+        )
+        selected_name = next(name for name in sheets if str(name) == selected[0])
+        full = full_sheets.get(selected_name)
+        if full is None:
+            full = pd.read_excel(workbook, sheet_name=selected_name)
+    selected_df, excel_header_row = _prepare_excel_dataframe(full)
     data = _pandas_to_polars(selected_df)
     data = _drop_unit_row(data)
     data = _apply_positional_columns(data)
@@ -519,9 +535,12 @@ def _select_excel_sheet(
     )
 
 
+_SHEET_SAMPLE_ROWS = 30
+
+
 def _score_excel_sheet(df: pd.DataFrame) -> int:
     score = _score_header_values(df.columns)
-    for _idx, row in df.head(30).iterrows():
+    for _idx, row in df.head(_SHEET_SAMPLE_ROWS).iterrows():
         score = max(score, _score_header_values(row.to_list()))
     return score
 

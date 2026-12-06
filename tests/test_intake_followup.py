@@ -373,3 +373,60 @@ def test_backward_time_or_a_repair_policy_with_ties_still_stops_the_check():
     repaired = apply_time_sampling_policy(tied, policy="repair", expected_interval_s=1)
     assert repaired.metadata["status"] == "non-increasing-time"
     assert repaired.data.height == 5
+
+
+def test_excel_sheet_selection_parses_only_the_selected_sheet_in_full(tmp_path, monkeypatch):
+    import pandas as pd
+
+    workbook = Workbook()
+    notes = workbook.active
+    notes.title = "Notes"
+    notes.append(["Comment"])
+    notes.append(["cell built 2024"])
+    record = workbook.create_sheet("Record")
+    record.append(["Test Time (s)", "Voltage (V)", "Current (A)"])
+    for second in range(40):
+        record.append([second, 3.6, 1.0])
+    path = tmp_path / "two_sheets.xlsx"
+    workbook.save(path)
+
+    calls = []
+    original = pd.read_excel
+
+    def recording_read(*args, **kwargs):
+        calls.append((kwargs.get("sheet_name"), kwargs.get("nrows")))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_excel", recording_read)
+    from battery_data_steward.io import read_table_with_metadata
+
+    result = read_table_with_metadata(path)
+
+    assert result.metadata["sheet_name"] == "Record"
+    assert result.data.height == 40
+    assert ("Notes", None) not in calls
+    assert ("Record", None) in calls
+
+
+def test_a_sheet_whose_first_rows_are_blank_still_counts_as_a_candidate(tmp_path):
+    # Pattern of BDC bdc_000060: data sheets that begin below 30 blank rows. A row sample of such a sheet is
+    # empty, but the sheet holds data, so the choice between it and another sheet stays ambiguous.
+    from battery_data_steward.io import read_table_with_metadata
+
+    workbook = Workbook()
+    first = workbook.active
+    first.title = "OCV"
+    first.append(["SOC", "OCV"])
+    for row in range(5):
+        first.append([row * 0.2, 3.3 + row * 0.1])
+    lower = workbook.create_sheet("Pulse")
+    for _ in range(35):
+        lower.append([None])
+    lower.append(["SOC", "R"])
+    for row in range(5):
+        lower.append([row * 0.2, 0.02])
+    path = tmp_path / "blank_top.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(UnsupportedFormatError, match="multiple plausible data sheets"):
+        read_table_with_metadata(path)
