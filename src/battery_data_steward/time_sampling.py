@@ -76,13 +76,22 @@ def apply_time_sampling_policy(
     if times is None:
         metadata["status"] = "invalid-time-column"
         return TimeSamplingResult(df, metadata)
-    if any(b <= a for a, b in pairwise(times)):
+    deltas = [b - a for a, b in pairwise(times)]
+    backward = any(delta < 0 for delta in deltas)
+    tied = deltas.count(0.0)
+    if tied and not backward:
+        metadata["tied_intervals"] = tied
+    # Only positive intervals provide evidence for the warn-only sampling grid.
+    if backward or (tied and policy != "warn"):
         metadata["status"] = "non-increasing-time"
         return TimeSamplingResult(df, metadata)
 
-    deltas = [b - a for a, b in pairwise(times)]
+    observed = [delta for delta in deltas if delta > 0] if tied else deltas
+    if tied and (not observed or (expected_interval_s is None and len(observed) < 2)):
+        metadata["status"] = "insufficient-data"
+        return TimeSamplingResult(df, metadata)
     expected, confidence = _expected_interval(
-        deltas, expected_interval_s=expected_interval_s, tolerance=tolerance
+        observed, expected_interval_s=expected_interval_s, tolerance=tolerance
     )
     metadata["expected_interval_s"] = expected
     metadata["interval_confidence"] = confidence
@@ -98,7 +107,9 @@ def apply_time_sampling_policy(
         )
         basis = "using intervals inferred within individual steps"
     else:
-        if expected is None or (expected_interval_s is None and len(deltas) >= 4 and confidence < 0.5):
+        if expected is None or (
+            expected_interval_s is None and (len(observed) >= 4 or tied) and confidence < 0.5
+        ):
             metadata["status"] = "irregular-interval"
             return TimeSamplingResult(df, metadata)
         if expected <= 0 or not math.isfinite(expected):
@@ -116,6 +127,8 @@ def apply_time_sampling_policy(
         return TimeSamplingResult(df, metadata)
 
     warning = f"Time sampling check found {missing_points} missing sample point(s) {basis}."
+    if tied:
+        warning += f" {tied} interval(s) with equal source timestamps were left out of the check."
     issue = ValidationIssue(
         "warning",
         "missing-sample-timepoints",
@@ -253,7 +266,7 @@ def _step_sampling(
     windows: list[tuple[int, int, float]] = []
     checked = 0
     for start, stop in pairwise(cuts):
-        local = deltas[start : stop - 1]
+        local = [delta for delta in deltas[start : stop - 1] if delta > 0]
         if len(local) < 4:
             continue
         interval, confidence = _expected_interval(local, expected_interval_s=None, tolerance=tolerance)
@@ -272,7 +285,7 @@ def _step_sampling(
             times[start:stop], expected=interval, tolerance=tolerance, index_offset=start
         )
     ]
-    return gaps, sorted(observed), len(deltas) - checked
+    return gaps, sorted(observed), len(deltas) - deltas.count(0.0) - checked
 
 
 def _sampling_gaps(
