@@ -76,7 +76,14 @@ def apply_time_sampling_policy(
     if times is None:
         metadata["status"] = "invalid-time-column"
         return TimeSamplingResult(df, metadata)
-    if any(b <= a for a, b in pairwise(times)):
+    backward = sum(b < a for a, b in pairwise(times))
+    tied = sum(b == a for a, b in pairwise(times))
+    if tied and not backward:
+        metadata["tied_intervals"] = tied
+    # Equal timestamps (source ties, reported separately as `source-time-ties`) neither reveal nor hide a
+    # missing sample, so the warn-only check runs on the other intervals. A backward interval stops the check,
+    # and so does any tie when the policy would insert rows.
+    if backward or (tied and policy != "warn"):
         metadata["status"] = "non-increasing-time"
         return TimeSamplingResult(df, metadata)
 
@@ -116,6 +123,8 @@ def apply_time_sampling_policy(
         return TimeSamplingResult(df, metadata)
 
     warning = f"Time sampling check found {missing_points} missing sample point(s) {basis}."
+    if tied:
+        warning += f" {tied} interval(s) with equal source timestamps were left out of the check."
     issue = ValidationIssue(
         "warning",
         "missing-sample-timepoints",
@@ -227,6 +236,8 @@ def _expected_interval(
 
 
 def _interval_confidence(deltas: list[float], expected: float, tolerance: float) -> float:
+    # Zero intervals are source ties; they say nothing about the logging interval.
+    deltas = [delta for delta in deltas if delta != 0]
     if not deltas:
         return 0.0
     tolerance_abs = max(1e-9, abs(expected) * tolerance)
