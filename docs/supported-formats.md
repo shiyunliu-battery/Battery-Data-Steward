@@ -71,6 +71,10 @@ Supported generic families include:
 - MATLAB files: `.mat`, with the `matlab` optional extra installed;
 - Parquet files: `.parquet`.
 
+For automated intake, verify the provenance of the individual file. Route
+processed or unverified inputs to manual mapping and review under the
+[input scope for automated processing](input-scope.md).
+
 ## EIS Inputs
 
 EIS routing is separate from time-series conversion. Use `detect-kind`,

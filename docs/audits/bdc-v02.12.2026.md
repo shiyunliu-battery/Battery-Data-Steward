@@ -20,6 +20,14 @@ measurements, measured derived curves and auxiliary measurements. Publication
 selection alone cannot establish a native format or software version. Missing
 version metadata and sources without an eligible downloaded sample remain open.
 
+Under the maintainer's 6 December 2026 decision, automated replays must select
+only inputs whose source form is
+`tester-export` ([input scope](../input-scope.md)). The `artifact_role` column in
+the CSV does not make that distinction. `publisher_measurement_candidate` also
+covers processed and summary tables, for example `bdc_000416` (a re-saved table
+with a pandas index) and `bdc_000060` (OCV and HPPC result tables). The inputs
+need file-level source review before an automated replay selects them.
+
 ## Paired results
 
 - **142 distinct BDC IDs** are represented after excluding a sampled dataset

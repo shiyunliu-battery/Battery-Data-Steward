@@ -47,7 +47,14 @@ def test_pack_voltage_is_distinct_from_individual_cell_measurements(tmp_path):
         encoding="utf-8",
     )
 
-    profile = {"raw_current_sign": "discharge-positive"}
+    unmapped, automatic = bds.read_with_report(path, strict=False)
+    assert "voltage_v" not in unmapped.columns
+    assert not automatic.validation.valid
+
+    profile = {
+        "columns": {"voltage_v": "Battery voltage [V]"},
+        "raw_current_sign": "discharge-positive",
+    }
     frame, report = bds.read_with_report(path, profile=profile, keep_raw=True)
 
     assert report.validation.valid
