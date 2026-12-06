@@ -123,7 +123,6 @@ class BiologicAdapter(GenericAdapter):
         normalized.metadata.update(
             {
                 "source_backend": "native",
-                "raw_current_sign": self.raw_current_sign,
                 "repair_policy": repair_policy,
                 "adapter_version": self.adapter_version,
                 "support_tier": self.support_tier,

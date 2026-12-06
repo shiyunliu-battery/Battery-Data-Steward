@@ -113,6 +113,7 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
             "V5 (V)",
             "VB",
             "pack voltage(V)",
+            "Battery voltage [V]",
             "pack_V",
             "Vol.mV",
             "pack volage(V)",
