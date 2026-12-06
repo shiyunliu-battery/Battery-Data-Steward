@@ -262,6 +262,8 @@ def read_table_with_metadata(
         if terminal_field and metadata["has_header"]:
             data = _drop_empty_terminal_field(data)
         metadata["raw_rows"] = data.height
+        if metadata["has_header"] and not options.get("allow_headerless"):
+            data = _set_aside_header_less_rows(data, metadata, header_line, separator)
         data = _drop_unit_row(data)
         before_cleaning = data.height
         data = _drop_empty_rows(data)
@@ -304,6 +306,8 @@ def read_table_with_metadata(
         if terminal_field and metadata["has_header"]:
             data = _drop_empty_terminal_field(data)
         metadata["raw_rows"] = data.height
+        if metadata["has_header"] and not options.get("allow_headerless"):
+            data = _set_aside_header_less_rows(data, metadata, header_line, separator)
         data = _drop_unit_row(data)
         before_cleaning = data.height
         data = _drop_empty_rows(data)
@@ -317,6 +321,45 @@ def read_table_with_metadata(
             data = _apply_positional_columns(data)
         metadata.update({"backend": "pandas", "raw_columns": list(data.columns)})
         return TableReadResult(data, metadata)
+
+
+DIGATRON_COLUMN_ROW_START = ("Step", "Status", "Step Time", "Prog Time")
+
+
+def _set_aside_header_less_rows(
+    data: pl.DataFrame, metadata: dict[str, Any], header_line: str, separator: str
+) -> pl.DataFrame:
+    """Preserve Digatron annotation-only rows under genuinely blank source headers."""
+    if data.is_empty() or not header_line.lstrip(' "').startswith("Step"):
+        return data
+    fields = [field.strip() for field in next(csv.reader([header_line], delimiter=separator))]
+    if tuple(fields[:4]) != DIGATRON_COLUMN_ROW_START:
+        return data
+    unnamed = [name for name, field in zip(data.columns, fields, strict=False) if not field]
+    named = [c for c in data.columns if c not in unnamed]
+    if not unnamed or not named:
+        return data
+
+    def filled(column: str) -> pl.Expr:
+        return pl.col(column).cast(pl.String, strict=False).str.strip_chars().fill_null("") != ""
+
+    mask = data.select(
+        ~pl.any_horizontal([filled(c) for c in named]) & pl.any_horizontal([filled(c) for c in unnamed])
+    ).to_series()
+    positions = mask.arg_true().to_list()
+    if not positions:
+        return data
+    rows = [
+        {
+            "data_row": position,
+            "values": {c: row[c] for c in unnamed if row[c] is not None and str(row[c]).strip()},
+        }
+        for position, row in zip(
+            positions, data.filter(mask).select(unnamed).iter_rows(named=True), strict=True
+        )
+    ]
+    metadata["header_less_rows"] = {"count": len(rows), "rows": rows, "truncated": False}
+    return data.filter(~mask)
 
 
 def _drop_empty_terminal_field(data: pl.DataFrame) -> pl.DataFrame:
