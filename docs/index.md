@@ -9,6 +9,7 @@ This directory contains public documentation for `battery-data-steward`.
 
 - [Python API reference](api-reference.md)
 - [Supported formats](supported-formats.md)
+- [Input scope for automated processing](input-scope.md)
 - [Export template](export-template.md)
 - [Schema compatibility](schema-compatibility.md)
 - [Diagnostics and audit reports](diagnostics.md)
