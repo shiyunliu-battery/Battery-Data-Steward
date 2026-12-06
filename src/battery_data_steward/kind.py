@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+import polars as pl
+
 from .adapters.normalization import find_embedded_actual_measurement
 from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
@@ -121,7 +123,7 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
         return DataKindResult("unknown", 0.0, str(exc), str(input_path))
 
     columns = [str(column) for column in result.data.columns]
-    if looks_like_eis_columns(columns):
+    if looks_like_eis_columns(_populated_columns(result.data)):
         return DataKindResult(
             "eis",
             0.95,
@@ -172,6 +174,18 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
     return DataKindResult(
         "unknown", 0.2, "no known data-kind signature detected", str(input_path), {"columns": columns}
     )
+
+
+def _populated_columns(data: pl.DataFrame) -> list[str]:
+    """Columns holding at least one value; every column when the table has no rows.
+
+    Some exports carry empty placeholder columns for channels that were not recorded, such as
+    impedance columns in a cycling file. Their headers alone do not show what the file measured.
+    A table without rows has only its headers, so they are kept.
+    """
+    if data.height == 0:
+        return [str(column) for column in data.columns]
+    return [str(name) for name in data.columns if data.get_column(name).null_count() < data.height]
 
 
 def _looks_like_timeseries(columns: list[str]) -> bool:
