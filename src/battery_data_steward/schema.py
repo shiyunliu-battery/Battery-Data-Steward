@@ -117,6 +117,7 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
             "Vol.mV",
             "pack volage(V)",
             "电压(V)",
+            "实际电压(V)",
         ),
     ),
     ColumnSpec(
@@ -160,6 +161,7 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
             "current load",
             "电流(A)",
             "电流(mA)",
+            "实际电流(A)",
         ),
     ),
     ColumnSpec(
@@ -264,6 +266,7 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
             "Rec#",
             "Record_number",
             "DataSequence",
+            "记录号",
         ),
     ),
     ColumnSpec(
