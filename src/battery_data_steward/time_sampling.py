@@ -109,6 +109,12 @@ def apply_time_sampling_policy(
         basis = f"using an expected interval of {_format_seconds(expected)} s"
     missing_points = sum(int(gap["missing_count"]) for gap in gaps)
     metadata["missing_points"] = missing_points
+    # How many of those points fall in an interval that crosses a cycle or step boundary, where the pause may
+    # belong to the test programme (or to concatenated recordings) rather than to lost samples.
+    boundary_points = sum(
+        int(gap["missing_count"]) for gap in gaps if _crosses_segment_boundary(df, int(gap["index"]))
+    )
+    metadata["boundary_points"] = boundary_points
     metadata["gaps"] = [_public_gap(gap) for gap in gaps[:50]]
     metadata["gaps_truncated"] = len(gaps) > 50
     if missing_points == 0:
@@ -116,6 +122,11 @@ def apply_time_sampling_policy(
         return TimeSamplingResult(df, metadata)
 
     warning = f"Time sampling check found {missing_points} missing sample point(s) {basis}."
+    if boundary_points:
+        warning += (
+            f" {boundary_points} of them lie in interval(s) that cross a cycle or step boundary"
+            f" and {missing_points - boundary_points} within a cycle and step."
+        )
     issue = ValidationIssue(
         "warning",
         "missing-sample-timepoints",
