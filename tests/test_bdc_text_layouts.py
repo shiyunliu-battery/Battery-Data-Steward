@@ -118,3 +118,68 @@ def test_bitrode_footer_is_validated_and_preserved_as_source_evidence(tmp_path, 
         "declared_rows": 2,
         "text": "Total Number of Data Lines in the Database: 0000000002",
     }
+
+
+# Header of the TU Berlin export in BDC v02.12.2026 bdc_000074 (raw_CU_diffT/TC23LFP09/TC23LFP09_05deg.parquet):
+# a cycling time series whose impedance columns are present but empty in every row.
+_CYCLING_WITH_EMPTY_EIS_COLUMNS = [
+    "Absolute Time[yyyy-mm-dd hh:mm:ss]",
+    "Testtime[s]",
+    "StepID",
+    "Steptime[s]",
+    "Voltage[V]",
+    "Current[A]",
+    "Temperature[°C]",
+    "Aux_U[V]",
+    "Aux_I[A]",
+    "Aux_T[°C]",
+    "EISFreq[Hz]",
+    "Zabs[Ohm]",
+    "Phase[°]",
+    "Zre[Ohm]",
+    "Zim[Ohm]",
+    "DC_Current[A]",
+    "Capacity_Step[Ah]",
+]
+
+
+def test_empty_impedance_columns_do_not_make_a_cycling_export_eis(tmp_path):
+    import polars as pl
+
+    eis_columns = {"EISFreq[Hz]", "Zabs[Ohm]", "Phase[°]", "Zre[Ohm]", "Zim[Ohm]"}
+    rows = 6
+    values = {
+        "Testtime[s]": [float(i) for i in range(rows)],
+        "StepID": [4] * rows,
+        "Steptime[s]": [float(i) for i in range(rows)],
+        "Voltage[V]": [3.30 + 0.01 * i for i in range(rows)],
+        "Current[A]": [1.0] * rows,
+        "Capacity_Step[Ah]": [0.0003 * i for i in range(rows)],
+    }
+    frame = pl.DataFrame(
+        {
+            name: pl.Series(name, values.get(name, [None] * rows), dtype=pl.Float64)
+            for name in _CYCLING_WITH_EMPTY_EIS_COLUMNS
+        }
+    )
+    path = tmp_path / "cycling.parquet"
+    frame.write_parquet(path)
+
+    assert bds.detect_kind(path).kind == "timeseries"
+    data, report = bds.read_with_report(path, strict=False)
+    assert report.validation.valid
+    assert data.height == rows
+
+    with_impedance = frame.with_columns(
+        pl.when(pl.col("Testtime[s]") == 0).then(1000.0).otherwise(None).alias(name)
+        for name in sorted(eis_columns)
+    )
+    with_impedance.write_parquet(path)
+    assert bds.detect_kind(path).kind == "eis"
+
+
+def test_a_header_only_impedance_table_is_still_eis(tmp_path):
+    path = tmp_path / "empty_spectrum.csv"
+    path.write_text("Frequency (Hz),Z' (Ohm),Z'' (Ohm)\n", encoding="utf-8")
+
+    assert bds.detect_kind(path).kind == "eis"
