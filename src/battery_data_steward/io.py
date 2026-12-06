@@ -717,7 +717,9 @@ def _read_biologic_peis_v11(path: Path, bio_logic: Any) -> TableReadResult | Non
         dtype = np.dtype([*base_dtype.descr, ("Temperature/°C", "<f4"), ("Energy we/W.h", "<f8")])
         measurement_bytes = rows * dtype.itemsize
         if module["length"] != len(header) + measurement_bytes:
-            raise InconsistentSourceError("BioLogic PEIS .mpr record count does not match its data module length.")
+            raise InconsistentSourceError(
+                "BioLogic PEIS .mpr record count does not match its data module length."
+            )
         if rows == 0:
             raise UnsupportedFormatError("BioLogic PEIS .mpr contains no recorded measurements.")
         raw = pd.DataFrame(np.frombuffer(source.read(measurement_bytes), dtype=dtype, count=rows))
