@@ -115,9 +115,7 @@ def apply_time_sampling_policy(
         metadata["status"] = "no-gaps-in-checked-steps" if by_step is not None else "no-gaps"
         return TimeSamplingResult(df, metadata)
 
-    warning = (
-        f"Time sampling check found {missing_points} missing sample point(s) {basis}."
-    )
+    warning = f"Time sampling check found {missing_points} missing sample point(s) {basis}."
     issue = ValidationIssue(
         "warning",
         "missing-sample-timepoints",
@@ -270,7 +268,9 @@ def _step_sampling(
     gaps = [
         gap
         for start, stop, interval in windows
-        for gap in _sampling_gaps(times[start:stop], expected=interval, tolerance=tolerance, index_offset=start)
+        for gap in _sampling_gaps(
+            times[start:stop], expected=interval, tolerance=tolerance, index_offset=start
+        )
     ]
     return gaps, sorted(observed), len(deltas) - checked
 
