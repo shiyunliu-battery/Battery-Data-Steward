@@ -46,14 +46,18 @@ class ScienlabAdapter(GenericAdapter):
             for line in sample.splitlines()[:30]:
                 columns = {_header_key(value): value for value in re.split(r"[;\t,]", line)}
                 if _report_header(columns):
-                    return DetectionResult(self.id, 0.95, "Scienlab report clock, programme and accumulator columns")
+                    return DetectionResult(
+                        self.id, 0.95, "Scienlab report clock, programme and accumulator columns"
+                    )
         return DetectionResult(self.id, 0.0, "Scienlab report header not found")
 
     def read_raw_with_metadata(self, path: Path, options: dict[str, Any] | None = None) -> AdapterResult:
         table = read_table_with_metadata(path, options=options)
         columns = {_header_key(name): name for name in table.data.columns}
         if not _report_header(columns):
-            raise UnsupportedFormatError("Expected a Scienlab report with Time, Test step, U[V], I[A] and accumulators.")
+            raise UnsupportedFormatError(
+                "Expected a Scienlab report with Time, Test step, U[V], I[A] and accumulators."
+            )
         clock, programme = columns["time"], columns["teststep"]
         parameters = [name for name in table.data.columns if _header_key(name).startswith("ind_")]
         measured = [name for name in table.data.columns if name not in {clock, programme, *parameters}]
@@ -62,8 +66,10 @@ class ScienlabAdapter(GenericAdapter):
         markers = []
         updates = []
         clock_only = []
-        for row in parsed.filter(is_event).select("__bds_source_data_row", clock, programme, *parameters).iter_rows(
-            named=True
+        for row in (
+            parsed.filter(is_event)
+            .select("__bds_source_data_row", clock, programme, *parameters)
+            .iter_rows(named=True)
         ):
             locator = {"source_data_row": row["__bds_source_data_row"], "time": row[clock]}
             label = row[programme]
