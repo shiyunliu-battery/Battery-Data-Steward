@@ -26,7 +26,7 @@ def test_derived_power_uses_normalized_current(tmp_path, convention, expected):
 
 def test_unknown_current_sign_is_reported_without_changing_current(tmp_path):
     source = tmp_path / "pack.csv"
-    source.write_text("Test Time (s),Battery voltage [V],Current (A)\n0,5.9,-0.41\n1,6.0,-0.41\n")
+    source.write_text("Test Time (s),Voltage [V],Current (A)\n0,5.9,-0.41\n1,6.0,-0.41\n")
     frame, report = bds.read_with_report(source, cycler="generic")
     assert frame["current_a"].to_list() == [-0.41, -0.41]
     assert report.validation.valid

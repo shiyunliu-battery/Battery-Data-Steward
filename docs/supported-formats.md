@@ -70,9 +70,9 @@ Supported generic families include:
 - MATLAB files: `.mat`, with the `matlab` optional extra installed;
 - Parquet files: `.parquet`.
 
-Generic, MATLAB and Parquet inputs are usually files that people prepared after
-export. Under the [input scope for automated processing](input-scope.md), such
-files are read with a mapping profile and a recorded check, not in automated runs.
+For automated intake, verify the provenance of the individual file. Route
+processed or unverified inputs to manual mapping and review under the
+[input scope for automated processing](input-scope.md).
 
 ## EIS Inputs
 
