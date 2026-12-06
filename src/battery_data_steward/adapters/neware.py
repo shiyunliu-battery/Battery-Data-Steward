@@ -215,6 +215,20 @@ class NewareAdapter(GenericAdapter):
         result = read_table_with_metadata(path, options=options)
         return AdapterResult(result.data, metadata=result.metadata)
 
+    def process(self, path: Path, **kwargs: Any) -> AdapterResult:
+        result = super().process(path, **kwargs)
+        derived_clocks = result.metadata.get("derived_clock_columns", {})
+        for item in result.provenance:
+            clock = derived_clocks.get(item.source)
+            if clock is not None:
+                item.source = "|".join(clock["source_columns"])
+                item.source_unit = None
+                if item.transform and item.transform != "preserved NEWARE context":
+                    item.transform = f"{clock['transform']}, then {item.transform}"
+                else:
+                    item.transform = clock["transform"]
+        return result
+
     def normalize(
         self,
         raw: pl.DataFrame,
@@ -637,6 +651,7 @@ def _read_neware_detail_workbook(
         combined = _merge_auxiliary_tables(combined, aux_tables, pd)
 
     if {_DETAIL_RELATIVE_TIME, _DETAIL_ABSOLUTE_TIME, "记录序号", "步次"}.issubset(combined.columns):
+        metadata["source_columns"] = list(combined.columns)
         epoch = getattr(workbook.book, "epoch", None)
         if epoch is None and workbook.engine == "xlrd":
             epoch = datetime(1904, 1, 1) if workbook.book.datemode == 1 else datetime(1899, 12, 30)
@@ -701,6 +716,9 @@ def _read_neware_record_workbook(
         "selected_sheets": record_sheets,
         "sheet_name": record_sheets[0] if len(record_sheets) == 1 else None,
         "record_sheets": record_sheet_refs,
+        "source_columns": list(
+            dict.fromkeys(column for _, _, columns in record_sheet_sources for column in columns)
+        ),
         "record_paths": record_path_refs,
         "record_continuation_paths": [item for item in record_path_refs if item != str(path)],
         "neware_layout": "excel-record-sheet",
@@ -1581,6 +1599,10 @@ def _set_record_clock(
             elapsed.seconds.notna().all() and (elapsed.seconds.diff().iloc[1:] > 0).all()
         )
     analysis = selected
+    clock_sources = [selected.name]
+    clock_transform = "computed elapsed seconds from the selected NEWARE clock"
+    if step is not None and selected.name == step.name and selected is not step:
+        clock_transform = "reconstructed elapsed seconds from NEWARE step time and matched step durations"
     use_record_time = (
         wall is not None
         and step is not None
@@ -1597,6 +1619,8 @@ def _set_record_clock(
             step_delta.where(use_step, wall_delta).fillna(0).cumsum(),
             min(step.tick, wall.tick),
         )
+        clock_sources = [step.name, wall.name]
+        clock_transform = "combined elapsed intervals from the NEWARE step and wall clocks"
         timing = _record_timing_evidence(frame, wall, step, analysis, runs)
         timing["analysis_interval_sources"] = {"within_steps": step.name, "step_boundaries": wall.name}
         wall_fallback = ~boundaries & ~use_step
@@ -1613,6 +1637,12 @@ def _set_record_clock(
     # The tie flag and the source clocks are kept for every record workbook, tied or not, so that
     # workbooks of one layout always export the same columns.
     frame[SOURCE_TIME_TIE] = tied
+    derived_clocks = {
+        SOURCE_TIME_TIE: {
+            "source_columns": clock_sources,
+            "transform": "compared consecutive NEWARE analysis timestamps for equality",
+        },
+    }
     for source, label in (
         (elapsed_col, "Source Elapsed Time"),
         (step_col, "Source Step Time"),
@@ -1620,6 +1650,10 @@ def _set_record_clock(
     ):
         if source is not None:
             frame[label] = frame[source]
+            derived_clocks[label] = {
+                "source_columns": [source],
+                "transform": "copied the recorded NEWARE clock",
+            }
     if parsed_source is not None and date_col is not None:
         frame[date_col] = parsed_source
     if tied.any():
@@ -1647,6 +1681,8 @@ def _set_record_clock(
     metadata.update(test_time_source=analysis.name, test_time_duplicate_timestamps_adjusted=False)
     if analysis is not elapsed:
         frame["BDS test_time_s"] = analysis.seconds
+        derived_clocks["BDS test_time_s"] = {"source_columns": clock_sources, "transform": clock_transform}
+    metadata["derived_clock_columns"] = derived_clocks
     if (
         step is not None
         and step.tick < selected.tick

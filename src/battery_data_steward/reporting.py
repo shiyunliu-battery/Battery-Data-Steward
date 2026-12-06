@@ -173,7 +173,9 @@ def conversion_report_payload(report: Any) -> dict[str, Any]:
         "selected_adapter": payload.get("cycler"),
         "confidence": payload.get("detection_confidence"),
         "sheet": payload.get("sheet_name"),
-        "source_columns": [str(column) for column in metadata.get("raw_columns", [])],
+        "source_columns": [
+            str(column) for column in metadata.get("source_columns", metadata.get("raw_columns", []))
+        ],
         "canonical_columns": [item.get("column") for item in provenance if item.get("column")],
         "export_columns": list(metadata.get("export_columns") or payload.get("columns") or []),
         "column_mapping": [

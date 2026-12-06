@@ -45,6 +45,12 @@ def test_step_name_record_number_and_record_time_are_read(read):
     assert rows["test_time_s"].to_list() == [10.0, 10.0, 10.8, 11.0, 12.0]
     assert rows["Source Time Tie"].to_list() == [False, True, False, False, False]
     assert report.metadata["test_time_source"] == "BDS test_time_s"
+    clocks = report.metadata["derived_clock_columns"]
+    assert clocks["BDS test_time_s"]["source_columns"] == ["Record Time(h:min:s.ms)", "Absolute Time"]
+    assert clocks["Source Time Tie"]["source_columns"] == clocks["BDS test_time_s"]["source_columns"]
+    assert next(item.source for item in report.provenance if item.column == "test_time_s") == (
+        "Record Time(h:min:s.ms)|Absolute Time"
+    )
 
 
 def test_step_name_gives_the_capacity_direction(read):
