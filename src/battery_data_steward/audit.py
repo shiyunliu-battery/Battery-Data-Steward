@@ -184,7 +184,11 @@ def audit_file(
             current_sign=report.current_sign,
             current_sign_check=current_sign_check,
         )
+        checks["current_sign_normalization"] = report.metadata.get("current_sign_normalization")
         validation_issues = _quality_scored_validation_issues(validation.issues)
+        validation_issues.extend(
+            issue for issue in report.validation.issues if issue.code == "current-sign-unverified"
+        )
         issues.extend(_validation_issues(validation_issues))
         issues.extend(_check_issues(checks))
         missing = [

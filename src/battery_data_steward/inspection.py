@@ -62,6 +62,7 @@ class InspectionReport:
     fixture_checklist: list[str] = field(default_factory=list)
     error_type: str | None = None
     error: str | None = None
+    current_sign_normalization: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return _clean(asdict(self))
@@ -260,6 +261,7 @@ def _inspection_from_explain(
         current_sign_evidence=explained.current_sign_evidence,
         current_sign_confidence=explained.current_sign_confidence,
         current_sign_sanity=explained.current_sign_sanity,
+        current_sign_normalization=explained.current_sign_normalization,
         time_sampling=explained.time_sampling,
         clock_divergence=explained.clock_divergence,
         temperature_excursions=explained.temperature_excursions,
