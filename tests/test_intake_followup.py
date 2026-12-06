@@ -31,7 +31,9 @@ def test_publisher_step_dependent_sampling_checks_each_stable_interval():
     with_gap = data.filter(pl.int_range(pl.len()) != missing_index)
     result = apply_time_sampling_policy(with_gap, policy="repair")
     assert result.metadata["inserted_rows"] == 1
-    assert result.data["test_time_s"][missing_index] == pytest.approx(data["test_time_s"][missing_index], abs=0.001)
+    assert result.data["test_time_s"][missing_index] == pytest.approx(
+        data["test_time_s"][missing_index], abs=0.001
+    )
 
 
 @pytest.mark.parametrize("status", ["Dynamic", "Delay", "DCIR", "Control"])
