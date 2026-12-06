@@ -1,6 +1,7 @@
 """Regression tests for realistic export formatting and semantic ambiguity."""
 
 import math
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -14,6 +15,25 @@ from battery_data_steward.exceptions import ConversionError, UnsupportedFormatEr
 from battery_data_steward.quality import _repeated_step_segments
 from battery_data_steward.reporting import _report_statement, _time_sampling_rows
 from battery_data_steward.time_sampling import apply_time_sampling_policy
+
+
+def test_publisher_step_dependent_sampling_checks_each_stable_interval():
+    source = Path(__file__).parent / "fixtures/bdc_text/bdc_000439.csv"
+    data, report = bds.read_with_report(source)
+    sampling = report.metadata["time_sampling"]
+    assert data.height == 23
+    assert sampling["interval_source"] == "inferred-within-steps"
+    assert sampling["observed_intervals_s"] == pytest.approx([1, 10], abs=0.001)
+    assert sampling["missing_points"] == 0
+    assert sampling["unchecked_intervals"] == 1
+    # Omit one source record inside the 10-second step and check its exact position.
+    missing_index = 16
+    with_gap = data.filter(pl.int_range(pl.len()) != missing_index)
+    result = apply_time_sampling_policy(with_gap, policy="repair")
+    assert result.metadata["inserted_rows"] == 1
+    assert result.data["test_time_s"][missing_index] == pytest.approx(
+        data["test_time_s"][missing_index], abs=0.001
+    )
 
 
 @pytest.mark.parametrize("status", ["Dynamic", "Delay", "DCIR", "Control"])

@@ -223,6 +223,12 @@ fields are absent, BDS cannot establish protocol boundaries: review the protocol
 before enabling interpolation. Set `time_sampling_interval_s` when the cadence
 is known.
 
+When separate, contiguous programme steps support different stable cadences,
+BDS estimates gaps using those within-step intervals. The report gives the
+inferred intervals and the number of intervals it leaves unchecked. This is
+an estimate from the observed recording, and the source test schedule remains
+the evidence for acquisition settings.
+
 Use an explicit cycler when the source format is known:
 
 ```python
