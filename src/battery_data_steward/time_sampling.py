@@ -86,28 +86,37 @@ def apply_time_sampling_policy(
     )
     metadata["expected_interval_s"] = expected
     metadata["interval_confidence"] = confidence
-    if expected is None:
-        metadata["status"] = "irregular-interval"
-        return TimeSamplingResult(df, metadata)
-    if expected <= 0 or not math.isfinite(expected):
-        metadata["status"] = "invalid-expected-interval"
-        return TimeSamplingResult(df, metadata)
-    if expected_interval_s is None and len(deltas) >= 4 and confidence < 0.5:
-        metadata["status"] = "irregular-interval"
-        return TimeSamplingResult(df, metadata)
-
-    gaps = _sampling_gaps(times, expected=expected, tolerance=tolerance)
+    by_step = _step_sampling(df, times, deltas, tolerance) if expected_interval_s is None else None
+    if by_step is not None:
+        gaps, intervals, unchecked = by_step
+        metadata.update(
+            expected_interval_s=None,
+            interval_confidence=None,
+            interval_source="inferred-within-steps",
+            observed_intervals_s=intervals,
+            unchecked_intervals=unchecked,
+        )
+        basis = "using intervals inferred within individual steps"
+    else:
+        if expected is None or (expected_interval_s is None and len(deltas) >= 4 and confidence < 0.5):
+            metadata["status"] = "irregular-interval"
+            return TimeSamplingResult(df, metadata)
+        if expected <= 0 or not math.isfinite(expected):
+            metadata["status"] = "invalid-expected-interval"
+            return TimeSamplingResult(df, metadata)
+        metadata["interval_source"] = "declared" if expected_interval_s is not None else "inferred-global"
+        gaps = _sampling_gaps(times, expected=expected, tolerance=tolerance)
+        basis = f"using an expected interval of {_format_seconds(expected)} s"
     missing_points = sum(int(gap["missing_count"]) for gap in gaps)
     metadata["missing_points"] = missing_points
     metadata["gaps"] = [_public_gap(gap) for gap in gaps[:50]]
     metadata["gaps_truncated"] = len(gaps) > 50
     if missing_points == 0:
-        metadata["status"] = "no-gaps"
+        metadata["status"] = "no-gaps-in-checked-steps" if by_step is not None else "no-gaps"
         return TimeSamplingResult(df, metadata)
 
     warning = (
-        f"Time sampling check found {missing_points} missing sample point(s) "
-        f"using an expected interval of {_format_seconds(expected)} s."
+        f"Time sampling check found {missing_points} missing sample point(s) {basis}."
     )
     issue = ValidationIssue(
         "warning",
@@ -227,10 +236,51 @@ def _interval_confidence(deltas: list[float], expected: float, tolerance: float)
     return hits / len(deltas)
 
 
-def _sampling_gaps(times: list[float], *, expected: float, tolerance: float) -> list[dict[str, Any]]:
+def _step_sampling(
+    df: pl.DataFrame, times: list[float], deltas: list[float], tolerance: float
+) -> tuple[list[dict[str, Any]], list[float], int] | None:
+    """Identify distinct, stable logging intervals across contiguous programme steps."""
+    if "step_index" not in df.columns:
+        return None
+    key_columns = [name for name in ("cycle_index", "step_index") if name in df.columns]
+    keys = df.select(key_columns).iter_rows()
+    cuts = [0]
+    for index, (before, after) in enumerate(pairwise(keys), start=1):
+        if before != after:
+            cuts.append(index)
+    cuts.append(len(times))
+    if len(cuts) < 3:
+        return None
+    observed: list[float] = []
+    windows: list[tuple[int, int, float]] = []
+    checked = 0
+    for start, stop in pairwise(cuts):
+        local = deltas[start : stop - 1]
+        if len(local) < 4:
+            continue
+        interval, confidence = _expected_interval(local, expected_interval_s=None, tolerance=tolerance)
+        if interval is None or confidence < 0.8:
+            continue
+        windows.append((start, stop, interval))
+        checked += len(local)
+        if not any(abs(interval - seen) <= max(1e-9, min(interval, seen) * tolerance) for seen in observed):
+            observed.append(interval)
+    if len(observed) < 2:
+        return None
+    gaps = [
+        gap
+        for start, stop, interval in windows
+        for gap in _sampling_gaps(times[start:stop], expected=interval, tolerance=tolerance, index_offset=start)
+    ]
+    return gaps, sorted(observed), len(deltas) - checked
+
+
+def _sampling_gaps(
+    times: list[float], *, expected: float, tolerance: float, index_offset: int = 0
+) -> list[dict[str, Any]]:
     gaps: list[dict[str, Any]] = []
     tolerance_abs = max(1e-9, abs(expected) * tolerance)
-    for index, (start, end) in enumerate(pairwise(times)):
+    for index, (start, end) in enumerate(pairwise(times), start=index_offset):
         delta = end - start
         if delta <= expected + tolerance_abs:
             continue
