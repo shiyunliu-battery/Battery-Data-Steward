@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import struct
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
+import numpy as np
 import pandas as pd
 import polars as pl
 
@@ -645,7 +647,13 @@ def read_biologic_mpr(path: str | Path) -> TableReadResult:
         ) from exc
 
     bio_logic = galvani.BioLogic
-    mpr = bio_logic.MPRfile(str(path))
+    try:
+        mpr = bio_logic.MPRfile(str(path))
+    except NotImplementedError:
+        peis = _read_biologic_peis_v11(path, bio_logic)
+        if peis is None:
+            raise
+        return peis
     raw_data = getattr(mpr, "data", None)
     if raw_data is None:
         raise UnsupportedFormatError(f"BioLogic .mpr file {path} did not expose a data table.")
@@ -671,6 +679,61 @@ def read_biologic_mpr(path: str | Path) -> TableReadResult:
         else:
             metadata[f"biologic_mpr_{attribute}"] = str(value)
     return TableReadResult(data, metadata)
+
+
+# Column order verified in the native PEIS exports documented in the BDC audit.
+_PEIS_V11_COLUMN_IDS = (32, 37, 38, 36, 35, 4, 6, 8, 169, 172, 24, 39, 33, 34, 131, 206, 368)
+_PEIS_V11_HEADER_SIZE = 1007
+
+
+def _read_biologic_peis_v11(path: Path, bio_logic: Any) -> TableReadResult | None:
+    """Decode the verified PEIS layout with temperature and working-electrode energy."""
+    with path.open("rb") as source:
+        if source.read(len(bio_logic.MPR_MAGIC)) != bio_logic.MPR_MAGIC:
+            return None
+        modules = {
+            module["shortname"].strip(): module
+            for module in bio_logic.read_VMP_modules(source, read_module_data=False)
+        }
+        settings = modules.get(b"VMP Set")
+        module = modules.get(b"VMP data")
+        if settings is None or module is None or module.get("unknown2") != 11:
+            return None
+        source.seek(settings["offset"])
+        if source.read(1) != b"\x1d":  # BioLogic technique ID for PEIS
+            return None
+
+        source.seek(module["offset"])
+        header = source.read(min(module["length"], _PEIS_V11_HEADER_SIZE))
+        if len(header) != _PEIS_V11_HEADER_SIZE:
+            return None
+        rows, column_count = struct.unpack_from("<IB", header)
+        if column_count != len(_PEIS_V11_COLUMN_IDS):
+            return None
+        if struct.unpack_from(f">{column_count}H", header, 5) != _PEIS_V11_COLUMN_IDS:
+            return None
+
+        base_dtype, _ = bio_logic.VMPdata_dtype_from_colIDs(_PEIS_V11_COLUMN_IDS[:-2])
+        dtype = np.dtype([*base_dtype.descr, ("Temperature/°C", "<f4"), ("Energy we/W.h", "<f8")])
+        measurement_bytes = rows * dtype.itemsize
+        if module["length"] != len(header) + measurement_bytes:
+            raise InconsistentSourceError("BioLogic PEIS .mpr record count does not match its data module length.")
+        if rows == 0:
+            raise UnsupportedFormatError("BioLogic PEIS .mpr contains no recorded measurements.")
+        raw = pd.DataFrame(np.frombuffer(source.read(measurement_bytes), dtype=dtype, count=rows))
+
+    data = _pandas_to_polars(raw)
+    return TableReadResult(
+        data,
+        {
+            "source_format": "mpr",
+            "backend": "galvani",
+            "raw_rows": rows,
+            "raw_columns": data.columns,
+            "biologic_mpr_version": 11,
+            "biologic_mpr_techniques": "PEIS",
+        },
+    )
 
 
 def _decode_mpr_column_name(column: Any) -> str:

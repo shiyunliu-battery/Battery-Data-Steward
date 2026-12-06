@@ -230,3 +230,19 @@ as negated imaginary impedance in Ω gives four 54-point spectra and one
 `Frequency (Hz)`, `Re(Z)/Ohm` and `-Im(Z)/Ohm`, with a zero-based source
 row index. Keep the original file and hash as evidence. The empty member
 remains an empty acquisition.
+
+BDS now reads the verified PEIS data-module version 11 directly. The native
+header specifies a temperature field (206, Float32, °C) and a working-electrode
+energy field (368, Float64, Wh) after the existing columns. BDS checks the
+complete column order and exact record length before reading the data.
+
+The publisher archive (`BatteryData.zip`, MD5
+`20c1c90323bff6e457d106dc5f525f58`) contains 220 native PEIS files. The
+updated reader opens the 194 previously unreadable measured files (9,357
+points) and explicitly reports the six zero-record acquisitions. The other
+20 spectra match the earlier output. All 10,011 measured points match the
+authors' YADG extraction for frequency and signed complex impedance. The
+temperature and energy values also match for all 9,357 points in the updated
+layout. In 193 of these 194 measured files the native log identifies BT-Lab
+1.81. One file has no log module. The exact source members and hashes used
+for offline regression tests are in [the fixture notes](../../tests/fixtures/biologic/peis_v11/SOURCES.md).
