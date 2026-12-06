@@ -459,6 +459,23 @@ def test_audit_does_not_overstate_short_current_sign_checks(tmp_path):
     assert all(issue.code != "current-sign-suspicious" for issue in record.issues)
 
 
+def test_audit_does_not_call_an_evenly_split_current_sign_check_ok(tmp_path):
+    # Discharge current throughout; voltage moves down in five pairs and up in four. Neither direction
+    # reaches the evidence fraction, so the sign is neither supported nor suspicious.
+    voltages = [3.40, 3.39, 3.40, 3.39, 3.40, 3.39, 3.40, 3.39, 3.40, 3.39]
+    rows = "".join(f"{index},{volts:.2f},-1.0\n" for index, volts in enumerate(voltages))
+    raw = tmp_path / "noisy.csv"
+    raw.write_text("Test Time (s),Voltage (V),Current (A)\n" + rows, encoding="utf-8")
+
+    report = audit(raw, cycler="generic", current_sign="charge-positive", current_sign_check="adjacent")
+    sanity = report.records[0].checks["current_sign_sanity"]
+
+    assert sanity["status"] == "inconclusive"
+    assert sanity["confidence"] == "low"
+    assert (sanity["agreement_pairs"], sanity["conflict_pairs"]) == (5, 4)
+    assert report.records[0].checks["current_sign_confidence"] == "low"
+
+
 def test_audit_can_disable_current_sign_sanity_check(tmp_path):
     raw = tmp_path / "sign_conflict.csv"
     raw.write_text(

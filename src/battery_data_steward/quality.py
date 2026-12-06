@@ -105,6 +105,11 @@ def _disabled_sign_sanity() -> dict[str, Any]:
     }
 
 
+#: Share of checked adjacent pairs that must point the same way before the check reports either a
+#: suspicious sign or a sign that agrees with the voltage trend. Between the two, it is inconclusive.
+_SIGN_EVIDENCE_FRACTION = 0.65
+
+
 def _current_sign_sanity_adjacent(df: pl.DataFrame, *, current_sign: str) -> dict[str, Any]:
     if current_sign not in {"charge-positive", "discharge-positive"}:
         return {
@@ -144,7 +149,7 @@ def _current_sign_sanity_adjacent(df: pl.DataFrame, *, current_sign: str) -> dic
 
     conflict_fraction = conflict_count / checked_pairs if checked_pairs else 0.0
     agreement_fraction = agreement_count / checked_pairs if checked_pairs else 0.0
-    if conflict_count and (conflict_fraction >= 0.65):
+    if conflict_count and (conflict_fraction >= _SIGN_EVIDENCE_FRACTION):
         confidence = "high" if conflict_fraction >= 0.85 else "medium"
         return {
             "status": "suspicious",
@@ -153,6 +158,23 @@ def _current_sign_sanity_adjacent(df: pl.DataFrame, *, current_sign: str) -> dic
             "reason": "; ".join(conflicts[:3]),
             "evidence": conflicts,
             "agreements": agreements,
+            "checked_pairs": checked_pairs,
+            "conflict_pairs": conflict_count,
+            "agreement_pairs": agreement_count,
+            "conflict_fraction": round(conflict_fraction, 3),
+        }
+    if agreement_count and agreement_fraction < _SIGN_EVIDENCE_FRACTION:
+        # Neither direction dominates: the pairs cannot support the current sign either way.
+        return {
+            "status": "inconclusive",
+            "method": "adjacent",
+            "confidence": "low",
+            "reason": (
+                f"adjacent pairs agree with the current direction in {agreement_fraction:.0%} and conflict in "
+                f"{conflict_fraction:.0%} of {checked_pairs} checked pairs; neither reaches "
+                f"{_SIGN_EVIDENCE_FRACTION:.0%}"
+            ),
+            "evidence": [*conflicts[:3], *agreements[:3]],
             "checked_pairs": checked_pairs,
             "conflict_pairs": conflict_count,
             "agreement_pairs": agreement_count,
