@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import csv
 import math
-import re
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -16,12 +15,11 @@ from typing import Any
 import polars as pl
 
 from ..exceptions import InconsistentSourceError, UnsupportedFormatError
-from ..io import read_table_with_metadata
+from ..io import DIGATRON_COLUMN_ROW_START, read_table_with_metadata
 from ..reports import ColumnProvenance, DetectionResult
 from .base import AdapterResult
 from .generic import GenericAdapter
 
-_COLUMN_ROW_START = ("Step", "Status", "Step Time", "Prog Time")
 # Unit cells of the checked exports. `[T1]` names the temperature channel, not a unit.
 _CHECKED_UNITS = {
     "Step Time": "ss.xxx",
@@ -41,7 +39,6 @@ _CONTEXT_COLUMNS = {
     "AhPrev": "Digatron AhPrev",
     "WhAccu": "Digatron WhAccu",
 }
-_UNNAMED = re.compile(r"_duplicated_\d+|Unnamed: \d+")
 # Agreement required between a step's change in AhAccu or WhAccu and the integral of current or power
 # over the same records (trapezoid rule), absolute or relative, whichever is larger.
 _COUNTER_TOLERANCE = {"capacity": (0.005, 0.02), "energy": (0.02, 0.02)}
@@ -52,7 +49,7 @@ def _cells(line: str) -> list[str]:
 
 
 def _column_row(cells: list[str]) -> bool:
-    return tuple(cells[: len(_COLUMN_ROW_START)]) == _COLUMN_ROW_START
+    return tuple(cells[: len(DIGATRON_COLUMN_ROW_START)]) == DIGATRON_COLUMN_ROW_START
 
 
 def _floats(series: pl.Series) -> list[float | None]:
@@ -103,11 +100,15 @@ class DigatronAdapter(GenericAdapter):
         if path.suffix.lower() not in self.extensions:
             return DetectionResult(self.id, 0.0, "not a CSV file")
         lines = sample.splitlines()[:60]
-        if any(_column_row(_cells(line)) for line in lines):
-            if any(line.startswith("Measurement ID,") for line in lines):
+        for index, line in enumerate(lines):
+            if not _column_row(_cells(line)):
+                continue
+            if any(previous.startswith("Measurement ID,") for previous in lines[:index]):
                 return DetectionResult(self.id, 0.95, "Digatron information block and column row")
-            return DetectionResult(self.id, 0.9, "Digatron column row (Step, Status, Step Time, Prog Time)")
-        return DetectionResult(self.id, 0.0, "Digatron column row not found")
+            units = _cells(lines[index + 1]) if index + 1 < len(lines) else []
+            if len(units) >= 4 and all(cell.startswith("[") and cell.endswith("]") for cell in units[2:4]):
+                return DetectionResult(self.id, 0.9, "Digatron column and units rows")
+        return DetectionResult(self.id, 0.0, "Digatron header with units or information block not found")
 
     def read_raw_with_metadata(self, path: Path, options: dict[str, Any] | None = None) -> AdapterResult:
         table = read_table_with_metadata(path, options=options)
@@ -120,7 +121,7 @@ class DigatronAdapter(GenericAdapter):
         columns = _cells(head[header_row])
         if not _column_row(columns):
             raise UnsupportedFormatError(
-                f"{path.name}: expected a Digatron column row starting {', '.join(_COLUMN_ROW_START)}."
+                f"{path.name}: expected a Digatron column row starting {', '.join(DIGATRON_COLUMN_ROW_START)}."
             )
         unit_cells = _cells(head[header_row + 1]) if len(head) > header_row + 1 else []
         units = {
@@ -129,11 +130,12 @@ class DigatronAdapter(GenericAdapter):
             if name
         }
         for name, expected in _CHECKED_UNITS.items():
-            if name in units and units[name] != expected:
+            unit = units.get(name)
+            if unit is not None and unit != expected and (name, unit) != ("Watt", "W"):
                 # Authoritative: another reader would take the column at face value in a different unit.
                 raise InconsistentSourceError(
                     f"{path.name}: Digatron column {name!r} states the unit [{units[name]}]; this reader was "
-                    f"checked with [{expected}] only. Map the column with a profile."
+                    f"checked with [{expected}] only. Verify the units and use an explicit manual mapping."
                 )
 
         information = []
@@ -147,30 +149,24 @@ class DigatronAdapter(GenericAdapter):
 
         data = table.data
         warnings = []
-        # The first record of a programme ("..." status) carries zero placeholders for voltage and current.
+        # Only the zero-valued programme-start marker is metadata.
         start_records = []
-        if {"Status", "Voltage", "Current"} <= set(data.columns):
-            placeholder = (
-                (pl.col("Status").cast(pl.Utf8).str.strip_chars() == "...")
-                & (pl.col("Voltage").cast(pl.Float64, strict=False) == 0)
-                & (pl.col("Current").cast(pl.Float64, strict=False) == 0)
-            )
-            marked = data.filter(placeholder)
-            if marked.height:
-                named = [name for name in marked.columns if name and not _UNNAMED.fullmatch(name)]
-                start_records = [
-                    {name: row[name] for name in named if row[name] not in (None, "")}
-                    for row in marked.select(named).iter_rows(named=True)
-                ]
-                data = data.filter(~placeholder)
+        marker_values = ("Step Time", "Prog Time", "Voltage", "Current")
+        if data.height and {"Status", *marker_values} <= set(data.columns):
+            first = data.row(0, named=True)
+            if str(first["Status"]).strip() == "..." and all(
+                data[field].head(1).cast(pl.Float64, strict=False).item() == 0 for field in marker_values
+            ):
+                start_records = [{name: value for name, value in first.items() if value not in (None, "")}]
+                data = data.slice(1)
                 warnings.append(
-                    f"Set aside {marked.height} Digatron programme-start record(s) (status '...') whose voltage and "
-                    "current are zero placeholders; they are kept in metadata['source_context']."
+                    "Set aside the Digatron programme-start record with zero placeholders; it is kept "
+                    "in metadata['source_context']."
                 )
         unnamed: list[dict[str, Any]] = []
         locator = "Prog Time" if "Prog Time" in data.columns else None
-        for position, name in enumerate(data.columns, start=1):
-            if name and not _UNNAMED.fullmatch(name):
+        for position, (header, name) in enumerate(zip(columns, data.columns, strict=False), start=1):
+            if header:
                 continue
             filled = data.filter(
                 pl.col(name).is_not_null() & (pl.col(name).cast(pl.Utf8).str.strip_chars() != "")
@@ -295,7 +291,7 @@ class DigatronAdapter(GenericAdapter):
         if contrary:
             result.warnings.append(
                 f"Digatron current: {contrary} of {checked} CHA/DCH record(s) above 1 mA have the opposite sign to "
-                "their status; current values were kept as exported."
+                "their status. See the recorded conversion convention for the output current."
             )
 
     @staticmethod
@@ -310,8 +306,10 @@ class DigatronAdapter(GenericAdapter):
         current (or voltage times current) over the same records.
         """
         df = result.data
-        needed = {"Status", "Step", "Step Time"}
-        if not needed <= set(raw.columns) or "test_time_s" not in df.columns or "current_a" not in df.columns:
+        needed = {"Status", "Step", "Step Time", "Current"}
+        if not needed <= set(raw.columns) or "test_time_s" not in df.columns:
+            return
+        if (profile or {}).get("accumulator_reset_scope") not in {None, "step", "unknown"}:
             return
         statuses = [_STATUS.get(str(value).strip()) if value is not None else None for value in raw["Status"]]
         steps = raw["Step"].to_list()
@@ -327,8 +325,9 @@ class DigatronAdapter(GenericAdapter):
                     current_segment += 1
             segment.append(current_segment)
         times = _floats(df["test_time_s"])
-        current = _floats(df["current_a"])
-        voltage = _floats(df["voltage_v"]) if "voltage_v" in df.columns else [None] * df.height
+        # The counters use the source sign, independent of the requested output convention.
+        current = _floats(raw["Current"])
+        voltage = _floats(raw["Voltage"]) if "Voltage" in raw.columns else [None] * raw.height
         checks: dict[str, Any] = {}
         derived = False
         for kind, source, unit in (("capacity", "AhAccu", "ah"), ("energy", "WhAccu", "wh")):
@@ -347,6 +346,7 @@ class DigatronAdapter(GenericAdapter):
             discharge: list[float | None] = [None] * raw.height
             base: dict[int, float] = {}
             contrary = 0
+            contrary_segments: set[tuple[int, str]] = set()
             absolute, relative = _COUNTER_TOLERANCE[kind]
             for index, value in enumerate(counter):
                 if value is None:
@@ -362,6 +362,11 @@ class DigatronAdapter(GenericAdapter):
                     discharge[index] = max(-change, 0.0)
                 elif status in {"charge", "discharge"}:
                     contrary += 1
+                    contrary_segments.add((segment[index], status))
+            if contrary_segments:
+                for index, status in enumerate(statuses):
+                    if status is not None and (segment[index], status) in contrary_segments:
+                        charge[index] = discharge[index] = None
             # Each step's change in the counter against the integral of current or power over its records.
             points: dict[int, list[tuple[float, float, float]]] = {}
             for index, value in enumerate(counter):
@@ -401,15 +406,14 @@ class DigatronAdapter(GenericAdapter):
             if contrary:
                 result.warnings.append(
                     f"Digatron {source}: {contrary} record(s) change against their CHA/DCH status; their "
-                    "directional values were left empty."
+                    "directional segments were left empty."
                 )
         if not derived:
             return
         result.data = df
         # Merged into metadata["digatron"] by process(), after the reader's metadata is added.
         result.metadata["_digatron_counter_checks"] = checks
-        if not (profile or {}).get("accumulator_reset_scope"):
-            result.metadata["accumulator_reset_scope"] = "step"
+        result.metadata["accumulator_reset_scope"] = "step"
 
     @staticmethod
     def _append_context_columns(raw: pl.DataFrame, result: AdapterResult) -> None:

@@ -84,6 +84,18 @@ def test_a_unit_other_than_the_checked_one_stops_the_read(tmp_path):
         bds.read_with_report(path, strict=False)
 
 
+def test_watts_and_records_with_missing_status_are_read(tmp_path):
+    lines = RPT.read_text(encoding="utf-8").replace("[Watt]", "[W]", 1).splitlines()
+    lines.insert(23, "5,,49.999,50.050,0,0,SadiaRPT_0p5_0p3_120,0,0,0,0,0,0,24.6,,,,,")
+    source = tmp_path / "watts.csv"
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    data, report = bds.read_with_report(source, strict=False)
+
+    assert report.metadata["source_context"]["units"]["Watt"] == "W"
+    assert data.filter(pl.col("test_time_s") == 50.05)["voltage_v"].to_list() == [0.0]
+
+
 def test_exported_current_signs_are_kept_and_checked_against_status(tmp_path):
     # A discharge record with a small positive reading (as in a constant-voltage hold) keeps its measured sign.
     text = CYCLING.read_text(encoding="utf-8")
@@ -99,6 +111,18 @@ def test_exported_current_signs_are_kept_and_checked_against_status(tmp_path):
     assert (
         report.metadata["digatron"]["current_sign_check"]["contrary_rows"] == 0
     )  # below the 1 mA noise floor
-    flipped, _ = bds.read_with_report(CYCLING, strict=False, current_sign="discharge-positive")
-    kept, _ = bds.read_with_report(CYCLING, strict=False)
+    flipped, flipped_report = bds.read_with_report(CYCLING, strict=False, current_sign="discharge-positive")
+    kept, kept_report = bds.read_with_report(CYCLING, strict=False)
     assert flipped["current_a"].to_list() == [-value for value in kept["current_a"].to_list()]
+    assert (
+        flipped_report.metadata["digatron"]["counter_checks"]
+        == kept_report.metadata["digatron"]["counter_checks"]
+    )
+
+
+def test_cycle_scope_does_not_label_derived_step_counters_as_cycle_counters():
+    data, report = bds.read_with_report(CYCLING, profile={"accumulator_reset_scope": "cycle"})
+
+    assert "discharge_capacity_ah" not in data.columns
+    assert "Digatron AhAccu" in data.columns
+    assert report.metadata["accumulator_reset_scope"] == "cycle"
