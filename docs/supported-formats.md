@@ -16,6 +16,7 @@ all historical cycler software versions.
 | `pec` | PEC | `.csv`, `.txt` | none declared | `fixture-backed` | `public-fixture-backed` | PEC CSV-style exports with total/step time, voltage/current, cycle/step, capacity, energy, and resistance columns. |
 | `novonix` | Novonix | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common Novonix tabular exports. |
 | `basytec` | BaSyTec | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common BaSyTec tabular exports. |
+| `scienlab` | Keysight Scienlab | `.csv`, `.txt`, `.tsv` | none declared | `fixture-backed` | `public-fixture-backed` | Delimited measurement reports with `Time`, `Test step`, electrical signals and instrument accumulators. Pure programme markers are retained in the conversion report. |
 | `landt` | LANDT | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common LANDT tabular exports. |
 | `generic` | Generic CSV/Excel/MATLAB/Parquet | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `unit-test-backed` | Generic tabular data with recognizable or profile-mapped time, voltage, and current columns. |
 

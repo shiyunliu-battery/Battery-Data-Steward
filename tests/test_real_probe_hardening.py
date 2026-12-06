@@ -5,12 +5,46 @@ import subprocess
 import sys
 import types
 import zipfile
+from pathlib import Path
 
 import pytest
 
 import battery_data_steward as bds
 from battery_data_steward.archive import DEFAULT_MAX_MEMBER_BYTES, DEFAULT_MAX_TOTAL_BYTES
 from battery_data_steward.validation import validate
+
+
+def test_publisher_scienlab_report_retains_source_ties_and_programme_markers(tmp_path):
+    raw = Path(__file__).parent / "fixtures/scienlab/publisher-report-excerpt.csv"
+    data, report = bds.read_with_report(raw)
+    assert report.cycler == "scienlab"
+    assert report.validation.valid
+    assert data.height == 3
+    assert data["voltage_v"].to_list() == pytest.approx([2.648919, 2.648659, 2.644637])
+    assert data["test_time_s"].to_list() == pytest.approx([0.0, 0.0, 12.185], abs=1e-6)
+    assert data["date_time"][0] == "23.04.2023 04:38:43.3820000"
+    output = tmp_path / "standardized.csv"
+    bds.convert(raw, output)
+    receipt = json.loads(output.with_suffix(".csv.conversion-report.json").read_text())
+    markers = receipt["metadata"]["source_context"]["programme_markers"]
+    assert [(row["source_data_row"], row["label"]) for row in markers] == [
+        (1, "Main: 8.1.1.1.3.1.DIS_OCV"),
+        (5, "Main: 8.1.1.1.5.Wait"),
+    ]
+
+
+def test_publisher_scienlab_report_uses_parameter_updates_as_context():
+    raw = Path(__file__).parent / "fixtures/scienlab/publisher-parameter-excerpt.csv"
+    data, report = bds.read_with_report(raw)
+    assert data.height == 2
+    context = report.metadata["source_context"]
+    assert len(context["programme_markers"]) == 5
+    assert [(row["source_data_row"], row["values"]) for row in context["parameter_updates"]] == [
+        (2, {"ind_U": 0}),
+        (4, {"ind_T": 1}),
+        (6, {"ind_xP": 0}),
+    ]
+    assert context["clock_only_rows"] == [{"source_data_row": 8, "time": "02.04.2024 19:40:10.6290000"}]
 
 
 def test_eis_csv_standardizes_to_eisfit_columns(tmp_path):
