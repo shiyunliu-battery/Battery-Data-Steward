@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -214,3 +215,50 @@ def test_eis_with_bracketed_cartesian_units_uses_the_measured_components(tmp_pat
     assert evidence["columns"] == {"frequency": "EISFreq[Hz]", "real": "Zre[Ohm]", "imaginary": "Zim[Ohm]"}
     assert evidence["frequency_unit_source"] == evidence["impedance_unit_source"] == "header"
     assert evidence["outputs"]["Phase_exp_deg"]["kind"] == "computed"
+
+
+def test_rows_with_values_only_under_header_less_columns_are_set_aside(tmp_path):
+    # Pattern of the Digatron export in BDC v02.12.2026 bdc_000198: the header names 14 columns and the rows
+    # carry empty trailing fields; at a few step ends a row holds a single value in a header-less field and
+    # nothing under any named column.
+    header = "Step,Status,Step Time,Prog Time,Voltage,Current,,,"
+    rows = [
+        "1,PAU,0,0,3.60,0.0,,,",
+        "1,PAU,1,1,3.60,0.0,,,",
+        ",,,,,,,,-0.027117951",
+        "2,DCH,0,2,3.55,-1.0,,,",
+        ",,,,,,,,",
+        "2,DCH,1,3,3.50,-1.0,,,0.5",
+    ]
+    path = tmp_path / "digatron.csv"
+    path.write_text(header + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
+
+    data, report = bds.read_with_report(path, strict=False)
+
+    assert report.validation.valid
+    assert data["voltage_v"].to_list() == [3.60, 3.60, 3.55, 3.50]
+    set_aside = report.metadata["header_less_rows"]
+    assert set_aside["count"] == 1
+    assert set_aside["rows"][0]["data_row"] == 2
+    assert [float(value) for value in set_aside["rows"][0]["values"].values()] == [-0.027117951]
+    assert any("columns without a header" in warning for warning in report.warnings)
+
+    path.write_text(header + "\n" + "\n".join([*rows, *[rows[2]] * 50]) + "\n", encoding="utf-8")
+    output = tmp_path / "out.csv"
+    bds.convert(path, output)
+    sidecar = json.loads(output.with_suffix(".csv.conversion-report.json").read_text(encoding="utf-8"))
+    assert len(sidecar["metadata"]["header_less_rows"]["rows"]) == 51
+
+
+def test_named_unnamed_column_is_not_removed(tmp_path):
+    source = tmp_path / "named.csv"
+    source.write_text(
+        "Step,Status,Step Time,Prog Time,Voltage,Current,Unnamed: 6\n"
+        "1,PAU,0,0,3.60,0,0\n1,PAU,1,1,3.60,0,1\n,,,,,,2\n",
+        encoding="utf-8",
+    )
+
+    data, report = bds.read_with_report(source, strict=False)
+
+    assert data.height == 3
+    assert "header_less_rows" not in report.metadata

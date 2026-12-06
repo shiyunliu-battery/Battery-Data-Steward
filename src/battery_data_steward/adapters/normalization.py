@@ -1426,7 +1426,7 @@ def _classify_status(value: Any) -> str | None:
         return "discharge"
     if re.search(r"(?:^|[_ -])chg(?:$|[_ -])", text):
         return "charge"
-    if text in {"r", "rest", "idle", "pause", "ocv", "open circuit"} or "rest" in text:
+    if text in {"r", "rest", "idle", "pause", "pau", "ocv", "open circuit"} or "rest" in text:
         return "rest"
     if text in {
         "cha",

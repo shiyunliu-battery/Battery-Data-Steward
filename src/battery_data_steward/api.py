@@ -918,6 +918,7 @@ _SOURCE_EVIDENCE_KEYS = (
     "step_capacity_check",
     "neware_timestamp_ties",
     "source_context",
+    "header_less_rows",
     "neware_record_timing",
 )
 
