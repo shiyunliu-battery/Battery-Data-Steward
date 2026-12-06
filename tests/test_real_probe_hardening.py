@@ -812,3 +812,26 @@ def test_matlab_short_aliases_require_a_name_segment():
     assert _matlab_name_matches("batteryVoltage", voltage_aliases, loose=False)
     assert _matlab_name_matches("packvoltage", voltage_aliases, loose=True)
     assert not _matlab_name_matches("packvoltage", voltage_aliases, loose=False)
+
+
+def test_matlab_ocv_lookup_grid_is_not_a_time_series(tmp_path):
+    import numpy as np
+
+    scipy_io = pytest.importorskip("scipy.io")
+    from battery_data_steward.exceptions import UnsupportedFormatError
+    from battery_data_steward.io import read_matlab
+
+    raw = tmp_path / "ocv_lookup.mat"
+    scipy_io.savemat(
+        raw,
+        {
+            "lookup": {
+                "OCV": np.arange(66, dtype=float).reshape(6, 11),
+                "SOC": np.linspace(0, 1, 11),
+                "Temp": [0, 5, 10, 20, 25, 35],
+            }
+        },
+    )
+
+    with pytest.raises(UnsupportedFormatError, match="No MATLAB variables could be mapped"):
+        read_matlab(raw)

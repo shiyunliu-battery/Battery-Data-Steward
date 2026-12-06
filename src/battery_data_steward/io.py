@@ -903,6 +903,8 @@ def _matlab_matrix_to_frame(variables: dict[str, Any]) -> pl.DataFrame | None:
     for name, value in variables.items():
         array = np.asarray(value).squeeze()
         if array.ndim == 2 and min(array.shape) >= 3:
+            if _matlab_ocv_grid(name, array.shape, variables):
+                continue
             matrices.append((name, array))
     if not matrices:
         return None
@@ -926,6 +928,32 @@ def _matlab_matrix_to_frame(variables: dict[str, Any]) -> pl.DataFrame | None:
             }
         )
     return None
+
+
+def _matlab_ocv_grid(name: str, shape: tuple[int, ...], variables: dict[str, Any]) -> bool:
+    """Recognize an OCV lookup table with separately named SOC and temperature coordinates."""
+    import numpy as np
+
+    parent, _, field = name.rpartition("_")
+    if _slug(field) not in {"ocv", "opencircuitvoltage"}:
+        return False
+    axes: dict[str, set[int]] = {"soc": set(), "temperature": set()}
+    for key, value in variables.items():
+        container, _, coordinate = key.rpartition("_")
+        if container != parent:
+            continue
+        vector = np.asarray(value).squeeze()
+        if vector.ndim != 1:
+            continue
+        coordinate = _slug(coordinate)
+        if coordinate in {"soc", "stateofcharge"}:
+            axes["soc"].add(vector.size)
+        elif coordinate in {"temp", "temperature"}:
+            axes["temperature"].add(vector.size)
+    first, second = shape
+    return (first in axes["soc"] and second in axes["temperature"]) or (
+        second in axes["soc"] and first in axes["temperature"]
+    )
 
 
 def _array_to_values(array: Any) -> list[float | int | None]:
