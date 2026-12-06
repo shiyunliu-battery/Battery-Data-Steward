@@ -91,11 +91,14 @@ def sample_text(path: str | Path, limit: int = 65536) -> str:
         except Exception:
             pass
     if path.suffix.lower() == ".dta":
+        text, encoding = read_text(path)
+        if gamry_power_tag(text[:limit]) is not None:
+            return text[:limit]
         try:
-            result = read_gamry_dta_zcurve(path)
+            result = _read_gamry_zcurve(path, text.splitlines(), encoding)
             return ("\t".join(str(col) for col in result.data.columns) + "\n")[:limit]
-        except Exception:
-            pass
+        except UnsupportedFormatError:
+            return text[:limit]
     text, _encoding = read_text(path)
     return text[:limit]
 
@@ -167,7 +170,7 @@ def read_table_with_metadata(
     if suffix == ".mpr":
         return read_biologic_mpr(path)
     if suffix == ".dta":
-        return read_gamry_dta_zcurve(path)
+        return read_gamry_dta(path)
     if suffix in {".xlsx", ".xls"}:
         return read_excel_with_metadata(
             path,
@@ -605,11 +608,81 @@ def _decode_mpr_column_name(column: Any) -> str:
     return str(column).strip()
 
 
-def read_gamry_dta_zcurve(path: str | Path) -> TableReadResult:
-    """Read the ZCURVE impedance table from a Gamry .DTA file."""
+def gamry_power_tag(sample: str) -> str | None:
+    """Identify native Framework power charge/discharge files from their experiment tag."""
+    lines = sample.splitlines()
+    if len(lines) < 2 or lines[0].partition("\t")[0].strip().upper() != "EXPLAIN":
+        return None
+    fields = lines[1].upper().split("\t")
+    if len(fields) >= 2 and fields[0] == "TAG" and fields[1] in {"PWR800_CHARGE", "PWR800_DISCHARGE"}:
+        return fields[1]
+    return None
+
+
+def read_gamry_dta(path: str | Path) -> TableReadResult:
+    """Read an impedance spectrum or a native Gamry power charge/discharge curve."""
     path = Path(path)
     text, encoding = read_text(path)
     lines = text.splitlines()
+    tag = gamry_power_tag(text[:1024])
+    if tag is not None:
+        return _read_gamry_power_curve(path, lines, encoding, tag)
+    return _read_gamry_zcurve(path, lines, encoding)
+
+
+def _read_gamry_power_curve(path: Path, lines: list[str], encoding: str, tag: str) -> TableReadResult:
+    tables = [index for index, line in enumerate(lines) if line.upper().startswith("CURVE\tTABLE\t")]
+    if len(tables) != 1 or tables[0] + 2 >= len(lines):
+        raise UnsupportedFormatError(f"Expected one Gamry power CURVE table in {path}.")
+    index = tables[0]
+    count_text = lines[index].split("\t")[2].strip()
+    if not count_text.isdecimal() or int(count_text) == 0:
+        raise UnsupportedFormatError(f"Invalid Gamry power CURVE point count in {path}: {count_text!r}.")
+    expected_rows = int(count_text)
+    headers = lines[index + 1].strip().split("\t")
+    units = lines[index + 2].strip().split("\t")
+    stated_units = dict(zip(headers, units, strict=False))
+    required = {"Pt": "#", "T": "s", "Vf": "V", "Im": "A", "Pwr": "W"}
+    if (
+        len(headers) != len(units)
+        or len(set(headers)) != len(headers)
+        or any(stated_units.get(column) != unit for column, unit in required.items())
+    ):
+        raise UnsupportedFormatError(
+            f"Gamry power CURVE columns or units do not match the documented layout in {path}."
+        )
+
+    rows = []
+    for index_in_file, line in enumerate(lines[index + 3 :], start=index + 4):
+        if not line.startswith("\t"):
+            break
+        fields = line[1:].split("\t")
+        if len(fields) != len(headers):
+            raise UnsupportedFormatError(
+                f"Invalid Gamry power CURVE data at source line {index_in_file} in {path}."
+            )
+        rows.append(fields)
+    if len(rows) != expected_rows:
+        raise UnsupportedFormatError(
+            f"Gamry power CURVE in {path} declares {expected_rows} points but contains {len(rows)} rows."
+        )
+    data = pl.DataFrame(rows, schema=headers, orient="row")
+    return TableReadResult(
+        data,
+        {
+            "source_format": "gamry-dta",
+            "backend": "native-curve",
+            "encoding": encoding,
+            "header_row": index + 1,
+            "gamry_experiment": tag,
+            "gamry_curve_units": stated_units,
+            "raw_rows": data.height,
+            "raw_columns": list(data.columns),
+        },
+    )
+
+
+def _read_gamry_zcurve(path: Path, lines: list[str], encoding: str) -> TableReadResult:
     headers, units, data_start = _find_gamry_zcurve_table(lines, path)
     rows: list[list[str]] = []
     for line in lines[data_start:]:
