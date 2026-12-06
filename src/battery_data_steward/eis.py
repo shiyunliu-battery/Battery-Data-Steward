@@ -21,6 +21,9 @@ EIS_GENERATED_COLUMNS = (*EIS_REQUIRED_COLUMNS, "-Zim_exp_Ohm", "Phase_exp_deg")
 
 _EC_LAB_GEIS_IMPEDANCE = ("Re(Z)/Ohm", "-Im(Z)/Ohm", "|Z|/Ohm", "Phase(Z)/deg")
 _EC_LAB_GEIS_MONITORING = ("time/s", "<Ewe>/V", "<I>/mA")
+_ELECTRIC_REAL_COLUMN = "RealElectricImpedance"
+# The DLR publisher export omits the first letter of "imaginary".
+_ELECTRIC_IMAGINARY_COLUMNS = ("ImaginaryElectricImpedance", "maginaryElectricImpedance")
 
 #: Frequency units a caller may declare for a column whose header names none.
 FREQUENCY_UNITS = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "mHz": 1e-3}
@@ -585,6 +588,7 @@ def _normalize_eis_frame(
             "Z1 /Ohm",
             "Z1",
             "Real_Ohm",
+            _ELECTRIC_REAL_COLUMN,
         ),
     )
     zim_col = _find_column(
@@ -607,6 +611,7 @@ def _normalize_eis_frame(
             "Z2 /Ohm",
             "Z2",
             "Imag_Ohm",
+            *_ELECTRIC_IMAGINARY_COLUMNS,
         ),
     )
     if freq_col is None or zre_col is None or zim_col is None:
@@ -681,6 +686,12 @@ def _normalize_eis_frame(
 def looks_like_eis_columns(columns: list[str]) -> bool:
     slugs = {_slug(column) for column in columns}
     has_freq = any("freq" in slug or "frequency" in slug for slug in slugs)
+    if (
+        has_freq
+        and _slug(_ELECTRIC_REAL_COLUMN) in slugs
+        and any(_slug(column) in slugs for column in _ELECTRIC_IMAGINARY_COLUMNS)
+    ):
+        return True
     has_real = any(
         token in slug
         for slug in slugs

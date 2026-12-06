@@ -60,6 +60,12 @@ def normalize_raw_frame(
     decimal_separator = (profile or {}).get("decimal_separator")
     if decimal_separator not in {None, ".", ","}:
         raise ConversionError("decimal_separator must be '.' or ','.")
+    declared_current_sign = (profile or {}).get("raw_current_sign")
+    if declared_current_sign is not None and declared_current_sign not in (
+        "charge-positive",
+        "discharge-positive",
+    ):
+        raise ConversionError("Profile raw_current_sign must be 'charge-positive' or 'discharge-positive'.")
     raw = _clean_raw_columns(raw)
     aliases = _canonicalize_alias_map(aliases or {})
     profile_map = profile_column_map(profile or {})
@@ -123,7 +129,12 @@ def normalize_raw_frame(
     _derive_datetime_columns(output, raw, state, date_order=date_order)
     _derive_test_time(output, state)
     raw_current = output.get("current_a")
-    _apply_current_sign(output, raw, state, current_sign, raw_current_sign)
+    if declared_current_sign is not None and raw_current is not None:
+        _apply_raw_current_sign(
+            output, state, current_sign, declared_current_sign, source="profile.raw_current_sign"
+        )
+    else:
+        _apply_current_sign(output, raw, state, current_sign, raw_current_sign)
     if "power_w" in output and raw_current is not None and not raw_current.equals(output["current_a"]):
         state.warnings.append(
             "Source power was preserved after current-sign normalization; its sign convention is unknown. Verify power against voltage and current before energy analysis."
@@ -158,6 +169,7 @@ def normalize_raw_frame(
             "mapped_columns": sorted(state.used_columns),
             "unmapped_columns": unmapped,
             "accumulator_reset_scope": (profile or {}).get("accumulator_reset_scope", "unknown"),
+            "raw_current_sign": declared_current_sign or raw_current_sign,
             **({"date_order": date_order_record} if date_order_record else {}),
             "reading_issues": [issue.to_dict() for issue in state.issues],
         },
@@ -1045,16 +1057,21 @@ def _apply_raw_current_sign(
     state: NormalizationState,
     current_sign: str,
     raw_current_sign: str,
+    *,
+    source: str = "adapter raw_current_sign",
 ) -> bool:
     if raw_current_sign not in {"charge-positive", "discharge-positive"}:
         return False
-    if raw_current_sign != current_sign:
+    if current_sign not in {raw_current_sign, "preserve"}:
         output["current_a"] = (-output["current_a"]).alias("current_a")
+        description = f"flipped from {raw_current_sign} to {current_sign}"
+        if source == "profile.raw_current_sign":
+            description = f"current sign {description} using the profile declaration"
+        state.provenance.append(ColumnProvenance("current_a", source, transform=description))
+    elif source == "profile.raw_current_sign":
         state.provenance.append(
             ColumnProvenance(
-                "current_a",
-                "adapter raw_current_sign",
-                transform=f"flipped from {raw_current_sign} to {current_sign}",
+                "current_a", source, transform=f"current sign declared as {raw_current_sign} in the profile"
             )
         )
     return True

@@ -16,6 +16,13 @@ bds convert raw_export.csv normalized.bds.csv --current-sign preserve
 Use `--current-sign discharge-positive` when a downstream workflow expects
 discharge-positive current.
 
+If the export guide or the data publisher documents the source convention, set
+`"raw_current_sign": "discharge-positive"` or `"raw_current_sign": "charge-positive"`
+in the mapping profile. BDS uses that declaration to convert to the requested
+output convention and records the decision in the report. `--current-sign preserve`
+retains the recorded current. The declaration applies to current. Any recorded
+power and energy values keep their source sign.
+
 ## Evidence In Reports
 
 Conversion reports and `bds explain` include the requested `current_sign` and

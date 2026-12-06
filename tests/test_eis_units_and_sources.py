@@ -54,6 +54,27 @@ def test_undeclared_generic_units_are_recorded_as_assumed(tmp_path):
     assert source["impedance_unit_source"] == "assumed"
 
 
+def test_electric_impedance_headers_use_measured_signed_components(tmp_path):
+    path = _write(
+        tmp_path / "spectrum.csv",
+        "Frequency,ModulusOfImpedance,PhaseAngle,RealElectricImpedance,maginaryElectricImpedance\n"
+        "0.005,0.02885,-0.2477,0.02797,-0.00707\n"
+        "1000,0.01000,0.2915,0.00960,0.00288\n",
+    )
+
+    kind = bds.detect_kind(path)
+    assert kind.kind == "eis"
+    assert kind.evidence["columns"][-2:] == ["RealElectricImpedance", "maginaryElectricImpedance"]
+    frame = bds.read_eis(path).sort("Frequency_Hz")
+    assert frame["Zre_exp_Ohm"].to_list() == [0.02797, 0.00960]
+    assert frame["Zim_exp_Ohm"].to_list() == [-0.00707, 0.00288]
+
+    source = _source(bds.convert_eis(path, tmp_path / "out.csv"))
+    assert source["form"] == "cartesian"
+    assert source["columns"]["imaginary"] == "maginaryElectricImpedance"
+    assert source["impedance_unit_source"] == "assumed"
+
+
 def test_a_declaration_that_contradicts_the_header_is_refused(tmp_path):
     path = _write(tmp_path / "labelled.csv", "Frequency (Hz),Re(Z)/Ohm,Im(Z)/Ohm\n10,0.1,-0.01\n")
 

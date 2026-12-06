@@ -36,6 +36,30 @@ def test_inline_measurement_units_and_comma_clock():
     assert {p.column: p.source_unit for p in report.provenance}["voltage_v"] == "V"
 
 
+def test_pack_voltage_is_distinct_from_individual_cell_measurements(tmp_path):
+    path = tmp_path / "two_cells.csv"
+    path.write_text(
+        "Time [s],Cell 1 voltage [V],Cell 2 voltage [V],Battery voltage [V],Current [A]\n"
+        "0,2.9394,2.8734,5.8124,0.0008\n"
+        "0.05,2.9446,2.8700,5.8140,4.6\n",
+        encoding="utf-8",
+    )
+
+    profile = {"raw_current_sign": "discharge-positive"}
+    frame, report = bds.read_with_report(path, profile=profile, keep_raw=True)
+
+    assert report.validation.valid
+    assert frame["voltage_v"].to_list() == [5.8124, 5.8140]
+    assert frame["current_a"].to_list() == [-0.0008, -4.6]
+    assert frame["raw:Cell 1 voltage [V]"].to_list() == [2.9394, 2.9446]
+    assert report.metadata["raw_current_sign"] == "discharge-positive"
+    assert any(p.source == "profile.raw_current_sign" and "flipped" in p.transform for p in report.provenance)
+    assert next(p for p in report.provenance if p.column == "voltage_v").source == "Battery voltage [V]"
+
+    original, _ = bds.read_with_report(path, profile=profile, current_sign="preserve")
+    assert original["current_a"].to_list() == [0.0008, 4.6]
+
+
 @pytest.mark.parametrize("profile", [None, {"columns": {"date_time": "time"}}])
 def test_calendar_clock_is_not_used_as_a_duration(profile):
     frame, report = bds.read_with_report(FIXTURES / "bdc_000435.csv", profile=profile)
