@@ -353,6 +353,14 @@ def test_source_ties_without_gaps_report_no_gaps_and_the_tie_count():
     assert result.warnings == []
 
 
+@pytest.mark.parametrize("times", [[0, 0, 0, 1], [0, 0, 0, 1, 1_000_001]])
+def test_source_ties_cannot_supply_evidence_for_a_sampling_grid(times):
+    result = apply_time_sampling_policy(pl.DataFrame({"test_time_s": times}), policy="warn")
+
+    assert result.metadata["status"] in {"insufficient-data", "irregular-interval"}
+    assert "missing_points" not in result.metadata
+
+
 def test_backward_time_or_a_repair_policy_with_ties_still_stops_the_check():
     backward = pl.DataFrame(
         {"test_time_s": [0.0, 1.0, 2.0, 1.5, 3.0], "voltage_v": [3.7] * 5, "current_a": [0.0] * 5}
