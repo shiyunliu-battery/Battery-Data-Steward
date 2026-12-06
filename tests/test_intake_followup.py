@@ -325,6 +325,56 @@ def test_explicit_decimal_separator_resolves_three_digit_comma_values(separator,
     assert frame["current_a"].to_list() == [expected, expected]
 
 
+def test_source_ties_do_not_stop_the_warn_only_sampling_check():
+    # Pattern of NEWARE BTS and Digatron exports (BDC bdc_000393, bdc_000198): a 1 s record clock written at
+    # 1 s resolution, with equal timestamps where a step ends and the next begins.
+    times = [0.0, 1.0, 2.0, 3.0, 3.0, 4.0, 5.0, 6.0, 9.0, 10.0]
+    frame = pl.DataFrame({"test_time_s": times, "voltage_v": [3.7] * 10, "current_a": [1.0] * 10})
+
+    result = apply_time_sampling_policy(frame, policy="warn")
+
+    assert result.metadata["tied_intervals"] == 1
+    assert result.metadata["expected_interval_s"] == 1.0
+    assert result.metadata["missing_points"] == 2
+    assert result.metadata["status"] == "gaps-detected"
+    assert "1 interval(s) with equal source timestamps were left out" in result.warnings[0]
+    assert result.data.height == 10
+
+
+def test_source_ties_without_gaps_report_no_gaps_and_the_tie_count():
+    frame = pl.DataFrame(
+        {"test_time_s": [0.0, 1.0, 1.0, 2.0, 3.0, 4.0], "voltage_v": [3.7] * 6, "current_a": [0.0] * 6}
+    )
+
+    result = apply_time_sampling_policy(frame, policy="warn")
+
+    assert result.metadata["status"] == "no-gaps"
+    assert result.metadata["tied_intervals"] == 1
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("times", [[0, 0, 0, 1], [0, 0, 0, 1, 1_000_001]])
+def test_source_ties_cannot_supply_evidence_for_a_sampling_grid(times):
+    result = apply_time_sampling_policy(pl.DataFrame({"test_time_s": times}), policy="warn")
+
+    assert result.metadata["status"] in {"insufficient-data", "irregular-interval"}
+    assert "missing_points" not in result.metadata
+
+
+def test_backward_time_or_a_repair_policy_with_ties_still_stops_the_check():
+    backward = pl.DataFrame(
+        {"test_time_s": [0.0, 1.0, 2.0, 1.5, 3.0], "voltage_v": [3.7] * 5, "current_a": [0.0] * 5}
+    )
+    assert apply_time_sampling_policy(backward, policy="warn").metadata["status"] == "non-increasing-time"
+
+    tied = pl.DataFrame(
+        {"test_time_s": [0.0, 1.0, 1.0, 2.0, 5.0], "voltage_v": [3.7] * 5, "current_a": [0.0] * 5}
+    )
+    repaired = apply_time_sampling_policy(tied, policy="repair", expected_interval_s=1)
+    assert repaired.metadata["status"] == "non-increasing-time"
+    assert repaired.data.height == 5
+
+
 def test_excel_sheet_selection_parses_only_the_selected_sheet_in_full(tmp_path, monkeypatch):
     import pandas as pd
 
