@@ -650,6 +650,7 @@ def convert_neware_groups(
         result.metadata["temperature_excursions"] = checks.get("temperature_excursions")
         _extend_quality_warnings(result.warnings, checks)
         validation = validate(result.data, strict=strict)
+        validation.issues.extend(_reading_issues(result.metadata))
         validation.issues.extend(sampling.validation_issues)
         validation.issues.extend(_screen_validation_issues(checks))
         if strict and not validation.valid:
@@ -923,12 +924,14 @@ _SOURCE_EVIDENCE_KEYS = (
 
 def _has_source_evidence(report: ConversionReport) -> bool:
     return any(key in report.metadata for key in _SOURCE_EVIDENCE_KEYS) or any(
-        issue.code in {"source-time-ties", "backward-test-time"} for issue in report.validation.issues
+        issue.code in {"source-time-ties", "backward-test-time", "current-sign-unverified"}
+        for issue in report.validation.issues
     )
 
 
 def _apply_conversion_user_metadata(report: ConversionReport, user_metadata: dict[str, Any]) -> None:
-    user_metadata = {key: value for key, value in user_metadata.items() if key not in _SOURCE_EVIDENCE_KEYS}
+    protected_keys = (*_SOURCE_EVIDENCE_KEYS, "current_sign_normalization")
+    user_metadata = {key: value for key, value in user_metadata.items() if key not in protected_keys}
     report.metadata.update(user_metadata)
 
 

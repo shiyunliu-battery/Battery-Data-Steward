@@ -49,6 +49,7 @@ class ExplainReport:
     recommended_next_action: str = ""
     error_type: str | None = None
     error: str | None = None
+    current_sign_normalization: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return _clean(asdict(self))
@@ -68,11 +69,14 @@ class ExplainReport:
         if self.sheet:
             lines.append(f"Sheet: {self.sheet}")
         if self.current_sign:
-            lines.append(f"Current sign: {self.current_sign}")
+            lines.append(f"Requested current sign: {self.current_sign}")
+        if self.current_sign_normalization:
+            effective = self.current_sign_normalization.get("effective_sign") or "unknown"
+            lines.append(f"Effective current sign: {effective}")
         if self.current_sign_evidence:
             lines.append(f"Current sign evidence: {self.current_sign_evidence}")
         if self.current_sign_confidence:
-            lines.append(f"Current sign confidence: {self.current_sign_confidence}")
+            lines.append(f"Current sign sanity check confidence: {self.current_sign_confidence}")
         if self.current_sign_sanity and self.current_sign_sanity.get("status") == "suspicious":
             lines.append(f"Current sign warning: {self.current_sign_sanity.get('reason')}")
         if self.temperature_semantics_confidence == "low" and self.temperature_semantics:
@@ -192,6 +196,7 @@ def explain(
             current_sign=report.current_sign,
             current_sign_evidence=current_sign_evidence,
             current_sign_confidence=report.metadata.get("current_sign_confidence"),
+            current_sign_normalization=report.metadata.get("current_sign_normalization"),
             current_sign_sanity=report.metadata.get("current_sign_sanity"),
             temperature_semantics_confidence=report.metadata.get("temperature_semantics_confidence"),
             temperature_semantics=report.metadata.get("temperature_semantics"),

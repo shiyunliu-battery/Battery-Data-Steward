@@ -7,6 +7,10 @@
   Older consumers can still read `metadata.raw_columns` as the adapter's input
   frame column list.
 
+- Time-series reports record the requested and effective current signs and the
+  evidence used. An unverified conversion retains measured current values and
+  reports `current-sign-unverified` in its JSON validation findings.
+
 ## 0.7.7 - 2026-12-05
 
 - Retain both directional capacity or energy columns when an explicit source

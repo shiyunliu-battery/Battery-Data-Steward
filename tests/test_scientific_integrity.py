@@ -1,5 +1,6 @@
 """Regression coverage for value-changing normalization and validation paths."""
 
+import json
 import math
 
 import polars as pl
@@ -20,6 +21,55 @@ def test_derived_power_uses_normalized_current(tmp_path, convention, expected):
     assert report.validation.valid
     assert frame["current_a"].to_list() == [expected, expected]
     assert frame["power_w"].to_list() == [4 * expected, 4 * expected]
+    assert report.metadata["current_sign_normalization"]["effective_sign"] == convention
+
+
+def test_unknown_current_sign_is_reported_without_changing_current(tmp_path):
+    source = tmp_path / "pack.csv"
+    source.write_text("Test Time (s),Battery voltage [V],Current (A)\n0,5.9,-0.41\n1,6.0,-0.41\n")
+    frame, report = bds.read_with_report(source, cycler="generic")
+    assert frame["current_a"].to_list() == [-0.41, -0.41]
+    assert report.validation.valid
+    evidence = report.metadata["current_sign_normalization"]
+    assert evidence == {
+        "requested_sign": "charge-positive",
+        "effective_sign": None,
+        "evidence": None,
+        "status": "unverified",
+    }
+    issue = next(issue for issue in report.validation.issues if issue.code == "current-sign-unverified")
+    assert issue.level == "warning" and issue.details == evidence
+
+    out = tmp_path / "out.csv"
+    bds.convert(source, out, cycler="generic", write_sidecars=False)
+    saved = json.loads(out.with_suffix(".csv.conversion-report.json").read_text(encoding="utf-8"))
+    assert saved["metadata"]["current_sign_normalization"] == evidence
+    assert bds.explain(source, cycler="generic").current_sign_normalization == evidence
+    assert (
+        bds.inspect(source, cycler="generic", current_sign="charge-positive").current_sign_normalization
+        == evidence
+    )
+
+    normalized, declared = bds.read_with_report(
+        source, cycler="generic", profile={"raw_current_sign": "discharge-positive"}
+    )
+    assert normalized["current_a"].to_list() == [0.41, 0.41]
+    assert declared.metadata["current_sign_normalization"]["effective_sign"] == "charge-positive"
+    assert declared.metadata["current_sign_normalization"]["evidence"] == "profile.raw_current_sign"
+    assert not any(issue.code == "current-sign-unverified" for issue in declared.validation.issues)
+
+
+def test_unclassified_nonzero_current_keeps_partial_sign_unverified(tmp_path):
+    source = tmp_path / "partial.csv"
+    source.write_text("Time,Voltage,Current,Status\n0,4,1,D\n1,4,1,unclassified\n")
+    frame, report = bds.read_with_report(source, cycler="generic")
+    assert frame["current_a"].to_list() == [-1.0, 1.0]
+    evidence = report.metadata["current_sign_normalization"]
+    assert report.validation.valid
+    assert evidence["status"] == "partial"
+    assert evidence["effective_sign"] is None
+    assert evidence["unclassified_nonzero_rows"] == 1
+    assert any(issue.code == "current-sign-unverified" for issue in report.validation.issues)
 
 
 def test_default_sampling_preserves_measured_rows_in_api_and_cli(tmp_path):

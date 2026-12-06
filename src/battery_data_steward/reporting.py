@@ -192,6 +192,7 @@ def conversion_report_payload(report: Any) -> dict[str, Any]:
             item for item in provenance if str(item.get("transform") or "").startswith("unit conversion")
         ],
         "current_sign": payload.get("current_sign"),
+        "current_sign_normalization": metadata.get("current_sign_normalization"),
         "repair_policy": metadata.get("repair_policy"),
         "validation": validation,
         "warnings": payload.get("warnings") or [],
@@ -950,7 +951,11 @@ def _summary_items(payload: dict[str, Any]) -> list[tuple[str, str]]:
         ("Validation warnings", str(validation_warnings)),
         ("Optional missing", str(optional_missing)),
         ("Unmapped columns", str(len(payload.get("unmapped_columns") or []))),
-        ("Current sign", str(payload.get("current_sign") or "")),
+        ("Requested current sign", str(payload.get("current_sign") or "")),
+        (
+            "Effective current sign",
+            str((payload.get("current_sign_normalization") or {}).get("effective_sign") or "unknown"),
+        ),
         ("Repair policy", str(payload.get("repair_policy") or "")),
         ("Time sampling", str(time_sampling.get("status") or "")),
     ]

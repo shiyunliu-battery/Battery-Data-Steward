@@ -38,6 +38,7 @@ class NormalizationState:
     used_columns: set[str]
     # structured findings about how the file was read; read_with_report adds them to the validation issues
     issues: list[ValidationIssue] = field(default_factory=list)
+    current_sign: dict[str, Any] = field(default_factory=dict)
 
 
 def normalize_raw_frame(
@@ -133,12 +134,19 @@ def normalize_raw_frame(
     _derive_datetime_columns(output, raw, state, date_order=date_order)
     _derive_test_time(output, state)
     raw_current = output.get("current_a")
-    if declared_current_sign is not None and raw_current is not None:
-        _apply_raw_current_sign(
-            output, state, current_sign, declared_current_sign, source="profile.raw_current_sign"
+    if raw_current is not None:
+        state.current_sign.update(
+            requested_sign=current_sign,
+            effective_sign=None,
+            evidence=None,
+            status="preserved" if current_sign == "preserve" else "unverified",
         )
-    else:
-        _apply_current_sign(output, raw, state, current_sign, raw_current_sign)
+        if declared_current_sign is not None:
+            _apply_raw_current_sign(
+                output, state, current_sign, declared_current_sign, source="profile.raw_current_sign"
+            )
+        else:
+            _apply_current_sign(output, raw, state, current_sign, raw_current_sign)
     if "power_w" in output and raw_current is not None and not raw_current.equals(output["current_a"]):
         state.warnings.append(
             "Source power was preserved after current-sign normalization; its sign convention is unknown. Verify power against voltage and current before energy analysis."
@@ -174,6 +182,7 @@ def normalize_raw_frame(
             "unmapped_columns": unmapped,
             "accumulator_reset_scope": (profile or {}).get("accumulator_reset_scope", "unknown"),
             "raw_current_sign": declared_current_sign or raw_current_sign,
+            **({"current_sign_normalization": state.current_sign} if state.current_sign else {}),
             **({"date_order": date_order_record} if date_order_record else {}),
             "reading_issues": [issue.to_dict() for issue in state.issues],
         },
@@ -972,7 +981,8 @@ def _apply_current_sign(
     current_sign: str,
     raw_current_sign: str,
 ) -> None:
-    if current_sign == "preserve" or "current_a" not in output:
+    if current_sign == "preserve":
+        _apply_raw_current_sign(output, state, current_sign, raw_current_sign)
         return
 
     status_source = _find_column(
@@ -994,14 +1004,18 @@ def _apply_current_sign(
     if status_source is None:
         if _apply_raw_current_sign(output, state, current_sign, raw_current_sign):
             return
-        state.warnings.append(
-            f"Current sign set to {current_sign}, but no charge/discharge status column "
-            "or adapter sign convention was found; values were preserved."
+        _warn_unverified_current_sign(
+            state,
+            f"The requested current sign is {current_sign}. "
+            "No charge/discharge status or source sign convention was available. Current values were preserved.",
         )
         return
 
     current = [None if v is None else float(v) for v in output["current_a"].to_list()]
     statuses = [_classify_status(v) for v in raw[status_source].to_list()]
+    unclassified = sum(
+        status is None and value not in (None, 0.0) for value, status in zip(current, statuses, strict=True)
+    )
     if not any(status in {"charge", "discharge"} for status in statuses):
         if any(status == "rest" for status in statuses):
             state.provenance.append(
@@ -1011,6 +1025,16 @@ def _apply_current_sign(
                     transform=f"current sign preserved for rest-only rows under {current_sign}",
                 )
             )
+            state.current_sign["evidence"] = status_source
+            if unclassified:
+                state.current_sign["unclassified_nonzero_rows"] = unclassified
+                _warn_unverified_current_sign(
+                    state,
+                    f"Status column {status_source} leaves {unclassified} nonzero current row(s) without "
+                    "a recognized direction. Their values were preserved.",
+                )
+            else:
+                state.current_sign["status"] = "rest-only"
             return
         if _apply_raw_current_sign(output, state, current_sign, raw_current_sign):
             state.warnings.append(
@@ -1018,9 +1042,10 @@ def _apply_current_sign(
                 "used adapter current sign convention."
             )
             return
-        state.warnings.append(
-            f"Status column {status_source} had no recognizable charge/discharge labels; "
-            "current sign was preserved."
+        _warn_unverified_current_sign(
+            state,
+            f"Status column {status_source} had no recognizable charge/discharge labels. "
+            "Current values were preserved.",
         )
         return
 
@@ -1044,6 +1069,7 @@ def _apply_current_sign(
     state.provenance.append(
         ColumnProvenance("current_a", status_source, transform=f"current sign normalized to {current_sign}")
     )
+    state.current_sign.update(effective_sign=current_sign, evidence=status_source, status="normalized")
     unknown_count = sum(status is None for status in statuses)
     if unknown_count:
         fallback = (
@@ -1051,9 +1077,26 @@ def _apply_current_sign(
             if raw_current_sign in {"charge-positive", "discharge-positive"}
             else "raw values"
         )
-        state.warnings.append(
-            f"Status column {status_source} had {unknown_count} unrecognized rows; used {fallback} for those rows."
-        )
+        if unclassified and fallback == "raw values":
+            state.current_sign.update(
+                effective_sign=None, status="partial", unclassified_nonzero_rows=unclassified
+            )
+            _warn_unverified_current_sign(
+                state,
+                f"Current sign is unverified for {unclassified} nonzero row(s) with an unrecognized "
+                f"{status_source} value. Their current values were preserved.",
+            )
+        else:
+            state.warnings.append(
+                f"Status column {status_source} had {unknown_count} unrecognized rows. Used {fallback} for those rows."
+            )
+
+
+def _warn_unverified_current_sign(state: NormalizationState, message: str) -> None:
+    state.warnings.append(message)
+    state.issues.append(
+        ValidationIssue("warning", "current-sign-unverified", message, "current_a", dict(state.current_sign))
+    )
 
 
 def _apply_raw_current_sign(
@@ -1066,7 +1109,13 @@ def _apply_raw_current_sign(
 ) -> bool:
     if raw_current_sign not in {"charge-positive", "discharge-positive"}:
         return False
-    if current_sign not in {raw_current_sign, "preserve"}:
+    flip = current_sign not in {raw_current_sign, "preserve"}
+    state.current_sign.update(
+        effective_sign=raw_current_sign if current_sign == "preserve" else current_sign,
+        evidence=source,
+        status="normalized" if flip else "preserved",
+    )
+    if flip:
         output["current_a"] = (-output["current_a"]).alias("current_a")
         description = f"flipped from {raw_current_sign} to {current_sign}"
         if source == "profile.raw_current_sign":
