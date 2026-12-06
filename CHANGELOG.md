@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.7.8 - 2026-12-06
+
+- Read verified BioLogic PEIS version 11 `.mpr` exports with temperature and
+  working-electrode energy. Report zero-record acquisitions explicitly. The
+  reader was checked against all 220 native PEIS files in `bdc_000394` (#87).
+
 - Digatron CSV exports are read by a `digatron` adapter. The information block is kept in
   `metadata.source_context`; `Prog Time`, `Step Time`, `Step`, `Cycle`, `Voltage`, `Current`,
   `Watt` and `LogTemp001` (channel T1, read as degrees Celsius) are mapped only with the units
@@ -19,7 +25,19 @@
 
 - Time-series reports record the requested and effective current signs and the
   evidence used. An unverified conversion retains measured current values and
-  reports `current-sign-unverified` in its JSON validation findings.
+  reports `current-sign-unverified` in its JSON validation findings. The
+  adjacent-sign check reports evenly split evidence as inconclusive (#71, #78).
+
+- Run warn-only sampling checks on positive time intervals when equal source
+  timestamps are the only non-increasing intervals. Preserve the recorded
+  timestamps and row order (#85).
+
+- Score Excel sheets from a row sample and read the selected sheet in full.
+  Preserve the existing refusal for ambiguous selections (#83).
+
+- Document verified, unchanged tester exports as the scope of automated
+  processing. Require explicit mapping for the audited laboratory-system CSV
+  by removing its generic `Battery voltage [V]` alias (#84).
 
 ## 0.7.7 - 2026-12-05
 
