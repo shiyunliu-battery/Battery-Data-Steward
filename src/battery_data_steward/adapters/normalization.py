@@ -13,6 +13,7 @@ import pandas as pd
 import polars as pl
 
 from ..exceptions import ConversionError
+from ..io import looks_like_bitrode_csv
 from ..profiles import profile_column_map
 from ..reports import ColumnProvenance, ValidationIssue
 from ..schema import (
@@ -68,6 +69,9 @@ def normalize_raw_frame(
         raise ConversionError("Profile raw_current_sign must be 'charge-positive' or 'discharge-positive'.")
     raw = _clean_raw_columns(raw)
     aliases = _canonicalize_alias_map(aliases or {})
+    if looks_like_bitrode_csv(raw.columns):
+        for label, source in (("voltage_v", "Instantaneous Volts"), ("current_a", "Instantaneous Amps")):
+            aliases[label] = (source, *aliases.get(label, ()))
     profile_map = profile_column_map(profile or {})
     wall_source = _wall_clock_source(raw, profile_map)
     if wall_source is not None:

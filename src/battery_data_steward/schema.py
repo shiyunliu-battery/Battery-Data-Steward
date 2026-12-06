@@ -200,6 +200,7 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
             "Date and Time",
             "Realtime",
             "Absolute Time",
+            "绝对时间",
             "DPt Time",
             "Date",
             "sampling time",

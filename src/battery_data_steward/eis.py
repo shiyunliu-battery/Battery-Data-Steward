@@ -18,6 +18,7 @@ from .reports import ValidationIssue, ValidationReport
 EIS_SCHEMA_VERSION = "eis-2026-05"
 EIS_REQUIRED_COLUMNS = ("Frequency_Hz", "Zre_exp_Ohm", "Zim_exp_Ohm")
 EIS_GENERATED_COLUMNS = (*EIS_REQUIRED_COLUMNS, "-Zim_exp_Ohm", "Phase_exp_deg")
+_POLAR_IMPEDANCE_OHM = "Impedance/Ohm"
 
 _EC_LAB_GEIS_IMPEDANCE = ("Re(Z)/Ohm", "-Im(Z)/Ohm", "|Z|/Ohm", "Phase(Z)/deg")
 _EC_LAB_GEIS_MONITORING = ("time/s", "<Ewe>/V", "<I>/mA")
@@ -283,6 +284,15 @@ def _read_eis(
     report_monitoring: bool = False,
 ) -> pl.DataFrame:
     result = read_table_with_metadata(input_path, options={"sheet": sheet, "excel_sheets": "eis"})
+    if result.metadata.get("eis_source_label") == "Smooth samples":
+        notes.append(
+            ValidationIssue(
+                "info",
+                "eis-source-processing",
+                "The source file labels this spectrum as smoothed samples.",
+                details={"source_label": result.metadata["eis_source_label"]},
+            )
+        )
     for key in ("empty_rows_skipped", "repeated_headers_skipped"):
         count = result.metadata.get(key, 0)
         if count:
@@ -551,6 +561,7 @@ def _normalize_eis_frame(
             "|Z| (Ohm)",
             "Magnitude",
             "Magnitude_Ohm",
+            _POLAR_IMPEDANCE_OHM,
             "Mod(Z)",
         ),
     )
@@ -700,7 +711,9 @@ def looks_like_eis_columns(columns: list[str]) -> bool:
     has_imag = any(
         token in slug for slug in slugs for token in ("zim", "zimag", "imz", "imagohm", "impedancei", "xohm")
     ) or any("z''" in str(column).lower() for column in columns)
-    has_magnitude = any(token in slug for slug in slugs for token in ("zmod", "modz", "magnitude"))
+    has_magnitude = _slug(_POLAR_IMPEDANCE_OHM) in slugs or any(
+        token in slug for slug in slugs for token in ("zmod", "modz", "magnitude")
+    )
     has_phase = any(token in slug for slug in slugs for token in ("zphz", "zphase", "phase"))
     return has_freq and ((has_real and has_imag) or (has_magnitude and has_phase))
 

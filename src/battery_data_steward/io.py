@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 import pandas as pd
 import polars as pl
 
-from .exceptions import UnsupportedFeatureError, UnsupportedFormatError
+from .exceptions import InconsistentSourceError, UnsupportedFeatureError, UnsupportedFormatError
 from .mdf import mdf4_signature, read_mdf4
 
 DEFAULT_ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "gb18030", "latin-1")
@@ -216,7 +216,9 @@ def read_table_with_metadata(
     header_line = lines[header_idx] if header_idx < len(lines) else ""
     has_header = eis_layout is not None or not _looks_like_data_header_line(header_line, delimiter)
     terminal_field = header_line.endswith(delimiter)
-    table_text = "\n".join(lines[header_idx:])
+    bitrode_footer = _bitrode_csv_footer(lines, header_idx, delimiter, header_line)
+    end = bitrode_footer["source_line"] - 1 if bitrode_footer else len(lines)
+    table_text = "\n".join(lines[header_idx:end])
     separator = delimiter
     if eis_layout is not None and delimiter == " ":
         separator = "\t"
@@ -229,6 +231,12 @@ def read_table_with_metadata(
         "header_row": header_idx,
         "has_header": has_header,
     }
+    if eis_layout is not None and any(
+        line.strip().lower() == "smooth samples:" for line in lines[:header_idx]
+    ):
+        metadata["eis_source_label"] = "Smooth samples"
+    if bitrode_footer:
+        metadata["source_context"] = {"bitrode_footer": bitrode_footer}
     try:
         data = pl.read_csv(
             source,
@@ -237,7 +245,7 @@ def read_table_with_metadata(
             has_header=has_header,
             truncate_ragged_lines=True,
             null_values=["", "NaN", "nan", "-", "--"],
-            infer_schema_length=10000,
+            infer_schema_length=None if bitrode_footer else 10000,
         )
         if _looks_like_data_header(data.columns):
             source.seek(0)
@@ -1097,6 +1105,36 @@ def _text_fields(line: str, separator: str) -> list[str]:
     if separator == " ":
         return line.split()
     return [cell.strip() for cell in next(csv.reader([line], delimiter=separator))]
+
+
+def _bitrode_csv_footer(
+    lines: list[str], header: int, delimiter: str, header_line: str
+) -> dict[str, Any] | None:
+    """Read the record count at the end of a Bitrode VisuaLCN export."""
+    if (
+        delimiter != ","
+        or not header_line
+        or not looks_like_bitrode_csv(_text_fields(header_line, delimiter))
+    ):
+        return None
+    last = next((index for index in range(len(lines) - 1, header, -1) if lines[index].strip()), header)
+    footer = re.fullmatch(
+        r"Total Number of Data Lines in the Database:\s*(\d+)", lines[last].strip(), flags=re.IGNORECASE
+    )
+    if footer is None:
+        return None
+    expected = int(footer[1])
+    observed = sum(bool(line.strip()) for line in lines[header + 1 : last])
+    if expected != observed:
+        raise InconsistentSourceError(
+            f"Bitrode CSV footer declares {expected} data rows, but the file contains {observed}."
+        )
+    return {"source_line": last + 1, "declared_rows": expected, "text": lines[last]}
+
+
+def looks_like_bitrode_csv(columns: list[str]) -> bool:
+    required = {"total time", "instantaneous amps", "instantaneous volts", "data acquisition flag"}
+    return required <= {column.strip().lower() for column in columns}
 
 
 def infer_delimiter_from_lines(lines: list[str]) -> str:

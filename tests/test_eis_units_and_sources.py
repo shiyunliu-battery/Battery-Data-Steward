@@ -75,6 +75,30 @@ def test_electric_impedance_headers_use_measured_signed_components(tmp_path):
     assert source["impedance_unit_source"] == "assumed"
 
 
+def test_zahner_polar_text_retains_the_source_smoothing_label(tmp_path):
+    path = _write(
+        tmp_path / "spectrum.txt",
+        "File.......: spectrum\rCurrent....: 976mA, Ampl: 50mA\r"
+        "Smooth samples:\r\rLines: 2\rColumns: 3\r\r"
+        "Number   Frequency/Hz   Impedance/Ohm   Phase/deg\r"
+        " 1        0.1            0.017           -60\r"
+        " 2        1.0            0.012            30\r",
+    )
+
+    kind = bds.detect_kind(path)
+    assert kind.kind == "eis"
+    assert kind.evidence["columns"] == ["Number", "Frequency/Hz", "Impedance/Ohm", "Phase/deg"]
+    frame = bds.read_eis(path).sort("Frequency_Hz")
+    assert frame["Number"].to_list() == [1, 2]
+    assert frame["Phase_exp_deg"].to_list() == pytest.approx([-60.0, 30.0])
+    assert frame["Zre_exp_Ohm"].to_list() == pytest.approx([0.0085, 0.01039230485])
+    assert frame["Zim_exp_Ohm"].to_list() == pytest.approx([-0.01472243186, 0.006])
+    report = bds.convert_eis(path, tmp_path / "out.csv")
+    assert _source(report)["impedance_unit_source"] == "header"
+    assert _source(report)["phase_unit_source"] == "header"
+    assert _issues(report, "eis-source-processing")[0].details == {"source_label": "Smooth samples"}
+
+
 def test_a_declaration_that_contradicts_the_header_is_refused(tmp_path):
     path = _write(tmp_path / "labelled.csv", "Frequency (Hz),Re(Z)/Ohm,Im(Z)/Ohm\n10,0.1,-0.01\n")
 
