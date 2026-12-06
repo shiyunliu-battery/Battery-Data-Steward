@@ -262,6 +262,8 @@ def read_table_with_metadata(
         if terminal_field and metadata["has_header"]:
             data = _drop_empty_terminal_field(data)
         metadata["raw_rows"] = data.height
+        if metadata["has_header"]:
+            data = _set_aside_header_less_rows(data, metadata)
         data = _drop_unit_row(data)
         before_cleaning = data.height
         data = _drop_empty_rows(data)
@@ -304,6 +306,8 @@ def read_table_with_metadata(
         if terminal_field and metadata["has_header"]:
             data = _drop_empty_terminal_field(data)
         metadata["raw_rows"] = data.height
+        if metadata["has_header"]:
+            data = _set_aside_header_less_rows(data, metadata)
         data = _drop_unit_row(data)
         before_cleaning = data.height
         data = _drop_empty_rows(data)
@@ -317,6 +321,44 @@ def read_table_with_metadata(
             data = _apply_positional_columns(data)
         metadata.update({"backend": "pandas", "raw_columns": list(data.columns)})
         return TableReadResult(data, metadata)
+
+
+# Polars and pandas names for a column whose header cell is empty.
+_HEADER_LESS_COLUMN = re.compile(r"_duplicated_\d+|Unnamed: \d+")
+
+
+def _set_aside_header_less_rows(data: pl.DataFrame, metadata: dict[str, Any]) -> pl.DataFrame:
+    """Move rows whose only values sit in columns without a header out of the table, into metadata.
+
+    Such a row has no value under any named column, so it holds no measurement that a column mapping could
+    read; kept in the table it becomes a record with every measured quantity missing. Its values and its
+    position among the rows after the header are kept in ``metadata["header_less_rows"]``; no meaning is
+    assigned to them.
+    """
+    if data.is_empty():
+        return data
+    unnamed = [c for c in data.columns if not str(c).strip() or _HEADER_LESS_COLUMN.fullmatch(str(c))]
+    named = [c for c in data.columns if c not in unnamed]
+    if not unnamed or not named:
+        return data
+
+    def filled(column: str) -> pl.Expr:
+        return pl.col(column).cast(pl.String, strict=False).str.strip_chars().fill_null("") != ""
+
+    mask = ~pl.any_horizontal([filled(c) for c in named]) & pl.any_horizontal([filled(c) for c in unnamed])
+    indexed = data.with_row_index("__bds_row")
+    moved = indexed.filter(mask)
+    if moved.is_empty():
+        return data
+    rows = [
+        {
+            "data_row": int(row["__bds_row"]),
+            "values": {c: row[c] for c in unnamed if row[c] is not None and str(row[c]).strip()},
+        }
+        for row in moved.head(50).iter_rows(named=True)
+    ]
+    metadata["header_less_rows"] = {"count": moved.height, "rows": rows, "truncated": moved.height > 50}
+    return indexed.filter(~mask).drop("__bds_row")
 
 
 def _drop_empty_terminal_field(data: pl.DataFrame) -> pl.DataFrame:

@@ -207,3 +207,30 @@ def test_eis_with_bracketed_cartesian_units_uses_the_measured_components(tmp_pat
     assert evidence["columns"] == {"frequency": "EISFreq[Hz]", "real": "Zre[Ohm]", "imaginary": "Zim[Ohm]"}
     assert evidence["frequency_unit_source"] == evidence["impedance_unit_source"] == "header"
     assert evidence["outputs"]["Phase_exp_deg"]["kind"] == "computed"
+
+
+def test_rows_with_values_only_under_header_less_columns_are_set_aside(tmp_path):
+    # Pattern of the Digatron export in BDC v02.12.2026 bdc_000198: the header names 14 columns and the rows
+    # carry empty trailing fields; at a few step ends a row holds a single value in a header-less field and
+    # nothing under any named column.
+    header = "Step,Status,Prog Time,Voltage,Current,,,"
+    rows = [
+        "1,PAU,0,3.60,0.0,,,",
+        "1,PAU,1,3.60,0.0,,,",
+        ",,,,,,,-0.027117951",
+        "2,DCH,2,3.55,-1.0,,,",
+        ",,,,,,,",
+        "2,DCH,3,3.50,-1.0,,,0.5",
+    ]
+    path = tmp_path / "digatron.csv"
+    path.write_text(header + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
+
+    data, report = bds.read_with_report(path, strict=False)
+
+    assert report.validation.valid
+    assert data["voltage_v"].to_list() == [3.60, 3.60, 3.55, 3.50]
+    set_aside = report.metadata["header_less_rows"]
+    assert set_aside["count"] == 1
+    assert set_aside["rows"][0]["data_row"] == 2
+    assert [float(value) for value in set_aside["rows"][0]["values"].values()] == [-0.027117951]
+    assert any("columns without a header" in warning for warning in report.warnings)

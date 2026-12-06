@@ -107,6 +107,12 @@ class Adapter:
         normalized.data = repaired.data
         normalized.warnings[:0] = raw_result.warnings
         normalized.warnings.extend(repaired.warnings)
+        header_less = raw_result.metadata.get("header_less_rows")
+        if header_less:
+            normalized.warnings.append(
+                f"{header_less['count']} source row(s) had values only in columns without a header and no value "
+                "under any named column; they were left out of the table and kept in metadata['header_less_rows']."
+            )
         normalized.metadata.update(raw_result.metadata)
         normalized.metadata.update(self.extract_metadata(raw))
         normalized.metadata.update(repaired.metadata)
