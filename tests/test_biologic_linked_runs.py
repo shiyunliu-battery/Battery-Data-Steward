@@ -93,3 +93,22 @@ def test_bt_lab_channel_bank_and_settings_are_recognized():
     assert segment["data_kind"] == "eis"
     assert segment["technique_index"] == 1
     assert not group["can_check_for_stitching"]
+
+
+def test_native_peis_v11_preserves_the_measured_spectrum():
+    pytest.importorskip("galvani")
+    root = FIXTURES.parent / "peis_v11"
+    expected = pl.read_csv(root / "expected.csv")
+
+    spectrum = bds.read_eis(root / "peis-measured.mpr")
+
+    assert spectrum.height == 54
+    assert spectrum.select(expected.columns).equals(expected)
+    assert spectrum["Zim_exp_Ohm"].equals(-expected["-Zim_exp_Ohm"])
+    assert bds.validate_eis(spectrum).valid
+
+
+def test_native_peis_v11_without_measurements_reports_an_empty_acquisition():
+    pytest.importorskip("galvani")
+    with pytest.raises(bds.UnsupportedFormatError, match="no recorded measurements"):
+        bds.read_eis(FIXTURES.parent / "peis_v11" / "peis-empty.mpr")
