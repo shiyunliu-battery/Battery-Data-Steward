@@ -472,6 +472,9 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
         (
             "Internal Resistance / ohm",
             "Internal Resistance",
+            # Arbin's DC internal-resistance column; listed before its AC resistance (ACR), which a file can carry
+            # empty beside it, so an Arbin export read by the generic adapter maps the measured column
+            "Internal Resistance (Ohm)",
             "Internal Resistance (mΩ)",
             "Internal_Resistance",
             "DCIR(O)",
