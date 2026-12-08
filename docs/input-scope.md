@@ -85,3 +85,16 @@ give 1.86682 Ah of charge. [Publisher README][pack] · [Instrumentation][pack-me
 Every input list that an automated run uses records the source form of each
 file. This covers replay manifests, trial input lists and pipeline
 configurations. Only `tester-export` entries run automatically.
+
+### Reported cycle capacities
+
+`bds.read_cycle_summary(path)` reads the Neware `Cycle` worksheet as one row per reported cycle,
+including in a workbook that contains just that sheet. It preserves the source file, sheet,
+one-based row, capacity column names and available clock bounds, and returns capacities in Ah.
+This table is separate from sample-level `bds.read` output. Duplicate cycle IDs keep their
+distinct worksheet rows.
+
+For an author-prepared worksheet, pass `sheet`, `columns` (from `cycle_index`,
+`charge_capacity_ah`, `discharge_capacity_ah`, `source_start`, `source_end` to worksheet
+headers) and `capacity_unit="Ah"` or `"mAh"`. A mapped sheet needs the cycle ID and at
+least one capacity column. It is recorded as author-reported.

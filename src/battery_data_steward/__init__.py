@@ -21,6 +21,7 @@ from .api import (
     validate_file,
 )
 from .audit import AuditRecord, AuditReport, audit, audit_file
+from .cycle_summary import read_cycle_summary
 from .diagnostics import ExplainReport, explain
 from .doctor import DoctorReport, doctor
 from .exceptions import (
@@ -86,6 +87,7 @@ __all__ = [
     "list_supported_formats",
     "read",
     "read_biologic_run",
+    "read_cycle_summary",
     "read_eis",
     "read_eis_monitoring",
     "read_with_report",
