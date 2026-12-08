@@ -31,13 +31,15 @@ def test_author_summary_requires_an_explicit_mapping(tmp_path):
     sheet.title = "cycle"
     sheet.append(("Loop", "Qd"))
     sheet.append((100, 2000))
+    sheet.append((101, None))
     book.save(path)
 
     assert bds.read_cycle_summary(path) is None
     mapping = {"cycle_index": "Loop", "discharge_capacity_ah": "Qd"}
     data = bds.read_cycle_summary(path, sheet="cycle", columns=mapping, capacity_unit="mAh")
-    assert data["discharge_capacity_ah"].to_list() == [2.0]
-    assert data["charge_capacity_ah"].to_list() == [None]
-    assert data["source_kind"].to_list() == ["author"]
+    assert data["discharge_capacity_ah"].to_list() == [2.0, None]
+    assert data["discharge_capacity_source_unit"].to_list() == ["mAh", "mAh"]
+    assert data["charge_capacity_ah"].to_list() == [None, None]
+    assert data["source_kind"].to_list() == ["author", "author"]
     with pytest.raises(ValueError, match="capacity_unit"):
         bds.read_cycle_summary(path, sheet="cycle", columns=mapping)
