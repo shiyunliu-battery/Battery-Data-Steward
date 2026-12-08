@@ -100,7 +100,11 @@ def read_cycle_summary(
         units = dict.fromkeys(_CAPACITY_FIELDS, capacity_unit)
 
     data = pl.DataFrame(
-        {field: raw[name].tolist() for field, name in mapped.items() if name is not None},
+        {
+            field: [None if pd.isna(value) else value for value in raw[name]]
+            for field, name in mapped.items()
+            if name is not None
+        },
         strict=False,
         infer_schema_length=None,
     )
@@ -136,6 +140,9 @@ def read_cycle_summary(
         data = data.with_columns(
             (value * factor).alias(field),
             pl.lit(mapped.get(field), dtype=pl.String).alias(f"{field.removesuffix('_ah')}_column"),
+            pl.lit(units.get(field) if mapped.get(field) else None, dtype=pl.String).alias(
+                f"{field.removesuffix('_ah')}_source_unit"
+            ),
         )
 
     return data.with_columns(
