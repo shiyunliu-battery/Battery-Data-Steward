@@ -25,6 +25,9 @@ class ArbinAdapter(GenericAdapter):
         "discharge_capacity",
         "statisticbystep",
         "statisticbycycle",
+        # MITS Pro CSV exports with spaced headers ("Test Time (s)", shared with other testers) carry these.
+        "tc_counter",
+        "acr (ohm)",
     )
     column_aliases = {
         "test_time_s": (
