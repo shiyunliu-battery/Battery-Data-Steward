@@ -331,7 +331,10 @@ def test_arbin_mits_export_with_spaced_headers_is_arbin_with_its_sign_convention
 
     assert bds.detect(raw).cycler == "arbin"
     normalization = report.metadata["current_sign_normalization"]
-    assert (normalization["effective_sign"], normalization["evidence"]) == ("charge-positive", "adapter raw_current_sign")
+    assert (normalization["effective_sign"], normalization["evidence"]) == (
+        "charge-positive",
+        "adapter raw_current_sign",
+    )
     pulse = df.filter(pl.col("step_index") == 34)
     assert pulse["current_a"].max() < -12.0  # the discharge pulse stays negative
     assert pulse["voltage_v"][-1] < df["voltage_v"][0]
