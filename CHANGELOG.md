@@ -2,15 +2,19 @@
 
 ## Unreleased
 
+## 0.7.9 - 2026-12-09
+
 - Arbin MITS Pro CSV exports with spaced headers (`Test Time (s)`, shared with Novonix and others) are detected as
-  Arbin by their `TC_Counter` and `ACR (Ohm)` columns. They were read by the generic adapter, so the current-sign
+  Arbin by their `TC_Counter` and `ACR (Ohm)` columns. The generic adapter read them before, so the current-sign
   convention was `unknown` and the current kept unverified. All 18 files of Battery Data Commons bdc_000083 (Zenodo
   13836819) are now Arbin, with charge-positive current from the adapter; the voltage check agrees (99.4 % of
   63,454 adjacent pairs in one pulse file). No other fixture or local real file changes detection.
-- The generic adapter maps an Arbin `Internal Resistance (Ohm)` column to `internal_resistance_ohm` ahead of
-  `ACR (Ohm)`. An Arbin CSV export whose headers carry spaces (`Test Time (s)`) is read by the generic adapter,
-  which took the AC-resistance column (`ACR (Ohm)`, empty in a public pulse-test export, Battery Data Commons
-  bdc_000083) and left the measured DC internal resistance unmapped.
+- Arbin's DC `Internal Resistance (Ohm)` maps to `internal_resistance_ohm` ahead of the AC `ACR (Ohm)` column, which
+  is empty in that public pulse-test export.
+- `read_cycle_summary` reads instrument totals from native Neware `Cycle` worksheets, including summary-only
+  workbooks, with row provenance, units, duplicate cycle IDs and clock bounds; author worksheet mappings are opt-in.
+  The 89 reported totals of the Neware pack workbook (bdc_000396, Zenodo 17459188) are read beside its 47,650
+  samples.
 
 ## 0.7.8 - 2026-12-06
 
