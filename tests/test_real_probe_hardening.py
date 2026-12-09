@@ -7,6 +7,7 @@ import types
 import zipfile
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 import battery_data_steward as bds
@@ -318,6 +319,25 @@ def test_arbin_underscore_export_aliases_and_sign_convention(tmp_path):
     assert detected.cycler == "arbin"
     assert df["current_a"].to_list() == [1.0, -0.5]
     assert df["internal_resistance_ohm"].to_list() == [0.01, 0.01]
+    assert validate(df).valid
+
+
+def test_arbin_mits_export_with_spaced_headers_is_arbin_with_its_sign_convention():
+    """A publisher's MITS Pro CSV (bdc_000083): "Test Time (s)" is shared with other testers, so the
+    TC_Counter and ACR columns identify the Arbin export; its charge-positive convention is then known."""
+
+    raw = Path(__file__).parent / "fixtures" / "bdc_text" / "bdc_000083.csv"
+    df, report = bds.read_with_report(raw, cycler="auto")
+
+    assert bds.detect(raw).cycler == "arbin"
+    normalization = report.metadata["current_sign_normalization"]
+    assert (normalization["effective_sign"], normalization["evidence"]) == (
+        "charge-positive",
+        "adapter raw_current_sign",
+    )
+    pulse = df.filter(pl.col("step_index") == 34)
+    assert pulse["current_a"].max() < -12.0  # the discharge pulse stays negative
+    assert pulse["voltage_v"][-1] < df["voltage_v"][0]
     assert validate(df).valid
 
 
