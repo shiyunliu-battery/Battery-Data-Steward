@@ -442,6 +442,7 @@ def test_an_arbin_export_read_by_the_generic_adapter_maps_its_dc_internal_resist
         "Data Point,Test Time (s),Step Time (s),Cycle Index,Step Index,Current (A),Voltage (V),ACR (Ohm),"
         "Internal Resistance (Ohm)\n"
         "1,0.0,0.0,1,1,0.0,3.89,,0.0021\n2,1.0,1.0,1,1,0.0,3.89,,0.0022\n3,2.0,2.0,1,1,0.0,3.89,,0.0023\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     frame = bds.read(raw, cycler="generic")
     assert frame["internal_resistance_ohm"].to_list() == [0.0021, 0.0022, 0.0023]
