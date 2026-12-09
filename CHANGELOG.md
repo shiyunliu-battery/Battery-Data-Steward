@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The generic adapter maps an Arbin `Internal Resistance (Ohm)` column to `internal_resistance_ohm` ahead of
+  `ACR (Ohm)`. An Arbin CSV export whose headers carry spaces (`Test Time (s)`) is read by the generic adapter,
+  which took the AC-resistance column (`ACR (Ohm)`, empty in a public pulse-test export, Battery Data Commons
+  bdc_000083) and left the measured DC internal resistance unmapped.
+
 ## 0.7.8 - 2026-12-06
 
 - Read verified BioLogic PEIS version 11 `.mpr` exports with temperature and
