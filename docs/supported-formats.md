@@ -82,6 +82,29 @@ For automated intake, verify the provenance of the individual file. Route
 processed or unverified inputs to manual mapping and review under the
 [input scope for automated processing](input-scope.md).
 
+## ASAM MDF 4 Inputs
+
+Install the `mdf` extra to read explicitly selected channels from `.mf4` files.
+The profile names the channels; for the CALB test data in BDC `bdc_000078`:
+
+```json
+{
+  "mdf_channels": {
+    "voltage_v": "U",
+    "current_a": "I"
+  }
+}
+```
+
+The two channels must provide physical values in volts and amperes on an
+identical native time grid. A repeated channel name needs its zero-based
+address, such as `{"name": "I", "group": 1, "index": 1}`. The conversion report
+records the selected channel addresses and the MDF start time. The reader keeps
+the native elapsed times, including pre-trigger samples with negative time
+offsets. Source-invalid samples keep their timestamps and are null in the
+canonical voltage or current column; use `strict=False, keep_raw=True` to review
+the original values and invalidity flags.
+
 ## EIS Inputs
 
 EIS routing is separate from time-series conversion. Use `detect-kind`,

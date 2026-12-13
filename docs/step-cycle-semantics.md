@@ -26,6 +26,13 @@ file does not contain whole-test time, BDS may reconstruct `test_time_s` from
 step time under the selected repair policy and reports that operation in
 warnings/provenance.
 
+When several columns look like cycle counters, BDS keeps the aliased one and
+reports the others. For Maccor exports with both `Cycle C` (cumulative cycle
+counter) and `Cycle P` (procedure or loop counter), `Cycle C` is read as
+`cycle_index` and `Cycle P` is reported as an alternative; a profile can name
+either. A chosen column that holds one value while another counts up gives a
+`cycle-column-constant` warning.
+
 Use `bds explain` or conversion reports to check whether step/cycle fields came
 from source columns, were joined from context sheets, or were absent. Use
 `bds.summarize_steps(df)` and `bds.summarize_cycles(df)` for quick sanity checks
