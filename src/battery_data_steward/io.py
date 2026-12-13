@@ -1006,8 +1006,8 @@ def _flatten_matlab_value(name: str, value: Any, output: dict[str, Any], *, dept
     import numpy as np
 
     if hasattr(value, "_fieldnames"):
-        for field in getattr(value, "_fieldnames", []) or []:
-            _flatten_matlab_value(f"{name}_{field}", getattr(value, field), output, depth=depth + 1)
+        for fieldname in getattr(value, "_fieldnames", []) or []:
+            _flatten_matlab_value(f"{name}_{fieldname}", getattr(value, fieldname), output, depth=depth + 1)
         return
     array = np.asarray(value)
     if array.dtype == object:
