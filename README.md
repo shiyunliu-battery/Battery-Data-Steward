@@ -41,7 +41,7 @@ bds formats                                                  # adapters and thei
 ```python
 import bds
 
-df = bds.read("raw_export.csv")                         # Polars dataframe
+df = bds.read("raw_export.csv")  # Polars dataframe
 df, report = bds.read_with_report("raw_export.csv", strict=False)
 eis = bds.read_eis("impedance.csv")
 ```
