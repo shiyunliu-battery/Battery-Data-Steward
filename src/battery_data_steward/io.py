@@ -97,7 +97,7 @@ def sample_text(path: str | Path, limit: int = 65536) -> str:
             pass
     if path.suffix.lower() == ".dta":
         text, encoding = read_text(path)
-        if gamry_power_tag(text[:limit]) is not None:
+        if gamry_curve_tag(text[:limit]) is not None:
             return text[:limit]
         try:
             result = _read_gamry_zcurve(path, text.splitlines(), encoding)
@@ -172,6 +172,10 @@ def read_table_with_metadata(
     path = Path(path)
     options = options or {}
     suffix = path.suffix.lower()
+    if suffix == ".ism":
+        raise UnsupportedFormatError(
+            f"{path.name} is a Zahner Thales binary impedance file; read the ASCII list (.txt) Thales saves with it."
+        )
     if suffix == ".mpr":
         return read_biologic_mpr(path)
     if suffix == ".dta":
@@ -409,7 +413,7 @@ def read_excel_with_metadata(
             },
         )
 
-    sheet_names = _excel_sheet_names(path)
+    sheet_names = excel_sheet_names(path)
     preferred_sheet = _preferred_excel_sheet_name(sheet_names, sheet_policy=sheet_policy)
     if preferred_sheet is not None:
         df = pd.read_excel(path, sheet_name=preferred_sheet)
@@ -487,11 +491,11 @@ def read_excel_with_metadata(
     )
 
 
-def _excel_sheet_names(path: Path) -> list[str]:
+def excel_sheet_names(path: Path) -> list[str]:
     if path.suffix.lower() == ".xlsx":
         return xlsx_sheet_names(path)
-    workbook = pd.ExcelFile(path)
-    return [str(name) for name in workbook.sheet_names]
+    with pd.ExcelFile(path) as workbook:
+        return [str(name) for name in workbook.sheet_names]
 
 
 def _preferred_excel_sheet_name(sheet_names: list[str], *, sheet_policy: str) -> str | None:
@@ -749,48 +753,61 @@ def _decode_mpr_column_name(column: Any) -> str:
     return str(column).strip()
 
 
-def gamry_power_tag(sample: str) -> str | None:
-    """Identify native Framework power charge/discharge files from their experiment tag."""
+# Framework curve experiments read as time series, with the columns and units their CURVE table must state. The
+# cell current (Im) follows the anodic convention; an open-circuit potential curve (CORPOT) records no current.
+GAMRY_CURVE_COLUMNS = {
+    "PWR800_CHARGE": {"Pt": "#", "T": "s", "Vf": "V", "Im": "A", "Pwr": "W"},
+    "PWR800_DISCHARGE": {"Pt": "#", "T": "s", "Vf": "V", "Im": "A", "Pwr": "W"},
+    "CORPOT": {"Pt": "#", "T": "s", "Vf": "V vs. Ref."},
+}
+# Temp holds zero, or -327.67 at the export's precision, in every record when no thermocouple is attached.
+GAMRY_NO_THERMOCOUPLE = {0.0, -327.67}
+# Position of the Over flag for the auxiliary input ADC; it does not concern the cell voltage or current.
+GAMRY_AUXILIARY_OVERLOAD = 11
+
+
+def gamry_curve_tag(sample: str) -> str | None:
+    """Identify a native Framework curve file read as a time series from its experiment tag."""
     lines = sample.splitlines()
     if len(lines) < 2 or lines[0].partition("\t")[0].strip().upper() != "EXPLAIN":
         return None
     fields = lines[1].upper().split("\t")
-    if len(fields) >= 2 and fields[0] == "TAG" and fields[1] in {"PWR800_CHARGE", "PWR800_DISCHARGE"}:
+    if len(fields) >= 2 and fields[0] == "TAG" and fields[1] in GAMRY_CURVE_COLUMNS:
         return fields[1]
     return None
 
 
 def read_gamry_dta(path: str | Path) -> TableReadResult:
-    """Read an impedance spectrum or a native Gamry power charge/discharge curve."""
+    """Read an impedance spectrum or a native Gamry curve (power charge/discharge, open-circuit potential)."""
     path = Path(path)
     text, encoding = read_text(path)
     lines = text.splitlines()
-    tag = gamry_power_tag(text[:1024])
+    tag = gamry_curve_tag(text[:1024])
     if tag is not None:
-        return _read_gamry_power_curve(path, lines, encoding, tag)
+        return _read_gamry_curve(path, lines, encoding, tag)
     return _read_gamry_zcurve(path, lines, encoding)
 
 
-def _read_gamry_power_curve(path: Path, lines: list[str], encoding: str, tag: str) -> TableReadResult:
+def _read_gamry_curve(path: Path, lines: list[str], encoding: str, tag: str) -> TableReadResult:
     tables = [index for index, line in enumerate(lines) if line.upper().startswith("CURVE\tTABLE\t")]
     if len(tables) != 1 or tables[0] + 2 >= len(lines):
-        raise UnsupportedFormatError(f"Expected one Gamry power CURVE table in {path}.")
+        raise UnsupportedFormatError(f"Expected one Gamry CURVE table in {path}.")
     index = tables[0]
     count_text = lines[index].split("\t")[2].strip()
     if not count_text.isdecimal() or int(count_text) == 0:
-        raise UnsupportedFormatError(f"Invalid Gamry power CURVE point count in {path}: {count_text!r}.")
+        raise UnsupportedFormatError(f"Invalid Gamry CURVE point count in {path}: {count_text!r}.")
     expected_rows = int(count_text)
     headers = lines[index + 1].strip().split("\t")
     units = lines[index + 2].strip().split("\t")
     stated_units = dict(zip(headers, units, strict=False))
-    required = {"Pt": "#", "T": "s", "Vf": "V", "Im": "A", "Pwr": "W"}
+    required = GAMRY_CURVE_COLUMNS[tag]
     if (
         len(headers) != len(units)
         or len(set(headers)) != len(headers)
         or any(stated_units.get(column) != unit for column, unit in required.items())
     ):
         raise UnsupportedFormatError(
-            f"Gamry power CURVE columns or units do not match the documented layout in {path}."
+            f"Gamry {tag} CURVE columns or units do not match the documented layout in {path}."
         )
 
     rows = []
@@ -800,27 +817,38 @@ def _read_gamry_power_curve(path: Path, lines: list[str], encoding: str, tag: st
         fields = line[1:].split("\t")
         if len(fields) != len(headers):
             raise UnsupportedFormatError(
-                f"Invalid Gamry power CURVE data at source line {index_in_file} in {path}."
+                f"Invalid Gamry CURVE data at source line {index_in_file} in {path}."
             )
         rows.append(fields)
     if len(rows) != expected_rows:
         raise UnsupportedFormatError(
-            f"Gamry power CURVE in {path} declares {expected_rows} points but contains {len(rows)} rows."
+            f"Gamry CURVE in {path} declares {expected_rows} points but contains {len(rows)} rows."
         )
     data = pl.DataFrame(rows, schema=headers, orient="row")
-    return TableReadResult(
-        data,
-        {
-            "source_format": "gamry-dta",
-            "backend": "native-curve",
-            "encoding": encoding,
-            "header_row": index + 1,
-            "gamry_experiment": tag,
-            "gamry_curve_units": stated_units,
-            "raw_rows": data.height,
-            "raw_columns": list(data.columns),
-        },
-    )
+    metadata: dict[str, Any] = {
+        "source_format": "gamry-dta",
+        "backend": "native-curve",
+        "encoding": encoding,
+        "header_row": index + 1,
+        "gamry_experiment": tag,
+        "gamry_curve_units": stated_units,
+        "raw_rows": data.height,
+        "raw_columns": list(data.columns),
+    }
+    if "Over" in data.columns:
+        # One character per overload type, "." where none occurred; the position names the type.
+        positions: dict[str, int] = {}
+        cell = 0
+        for flags in data["Over"].to_list():
+            found = [(position, c) for position, c in enumerate(flags, start=1) if c != "."]
+            cell += any(position != GAMRY_AUXILIARY_OVERLOAD for position, _ in found)
+            for position, character in found:
+                positions[f"{position}:{character}"] = positions.get(f"{position}:{character}", 0) + 1
+        metadata["gamry_overloads"] = {"cell_records": cell, "position_counts": positions}
+    if "Temp" in data.columns:
+        readings = {round(_parse_numeric_text(value) or 0.0, 2) for value in data["Temp"].to_list()}
+        metadata["gamry_thermocouple"] = "not attached" if readings <= GAMRY_NO_THERMOCOUPLE else "attached"
+    return TableReadResult(data.with_columns(pl.lit(tag).alias("Gamry experiment")), metadata)
 
 
 def _read_gamry_zcurve(path: Path, lines: list[str], encoding: str) -> TableReadResult:

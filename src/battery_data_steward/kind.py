@@ -31,6 +31,7 @@ class DataKindResult:
 
 UNSUPPORTED_SUFFIXES = {
     ".bmp",
+    ".ism",
     ".gif",
     ".jpg",
     ".jpeg",
@@ -135,7 +136,7 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
         return DataKindResult(
             "timeseries",
             0.98,
-            f"Gamry Framework {experiment} power curve",
+            f"Gamry Framework {experiment} curve",
             str(input_path),
             {"columns": columns, "gamry_experiment": experiment},
         )

@@ -142,9 +142,9 @@ def normalize_raw_frame(
             status="preserved" if current_sign == "preserve" else "unverified",
         )
         if declared_current_sign is not None:
-            _apply_raw_current_sign(
-                output, state, current_sign, declared_current_sign, source="profile.raw_current_sign"
-            )
+            # current_sign_basis names the evidence for the declared convention, such as the export documentation.
+            source = (profile or {}).get("current_sign_basis") or "profile.raw_current_sign"
+            _apply_raw_current_sign(output, state, current_sign, declared_current_sign, source=source)
         else:
             _apply_current_sign(output, raw, state, current_sign, raw_current_sign)
     if "power_w" in output and raw_current is not None and not raw_current.equals(output["current_a"]):
@@ -1308,6 +1308,7 @@ def _source_unit(source: str) -> str | None:
         ("milliv", "mV"),
         ("mah", "mAh"),
         ("mwh", "mWh"),
+        ("kwh", "kWh"),
         ("mohm", "mohm"),
         ("ma", "mA"),
         ("mv", "mV"),
@@ -1380,6 +1381,7 @@ def _unit_factor(source_unit: str | None, target_unit: str) -> float:
         ("ahrs", "ah"): 1.0,
         ("a*h", "ah"): 1.0,
         ("mwh", "wh"): 1e-3,
+        ("kwh", "wh"): 1e3,
         ("mw.h", "wh"): 1e-3,
         ("mwhr", "wh"): 1e-3,
         ("mwhrs", "wh"): 1e-3,
