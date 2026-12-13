@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.10 - 2026-12-13
+
 - Six adapters for testers listed in Battery Data Commons, each checked against the tester documentation where it
   is published and against complete public exports. Each reads the raw export as the instrument software writes it
   and declares the source's current-sign convention with its basis:
