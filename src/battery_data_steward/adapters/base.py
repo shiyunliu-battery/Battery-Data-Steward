@@ -95,6 +95,12 @@ class Adapter:
     ) -> AdapterResult:
         raw_result = self.read_raw_with_metadata(path, options=options)
         raw = raw_result.data
+        # A reader that establishes the file's current sign convention from the source states it with its basis;
+        # a convention the user declares in the profile takes precedence.
+        basis = raw_result.metadata.get("current_sign_basis")
+        if basis and not (profile or {}).get("raw_current_sign"):
+            sign = raw_result.metadata["raw_current_sign"]
+            profile = {**(profile or {}), "raw_current_sign": sign, "current_sign_basis": basis}
         normalized = self.normalize(
             raw,
             profile=profile,

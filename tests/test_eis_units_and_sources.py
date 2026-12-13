@@ -442,3 +442,12 @@ def test_the_record_of_a_polar_table_computes_the_parts_and_keeps_the_phase(tmp_
         "how": "|Z| cos(phase)",
     }
     assert outputs["Phase_exp_deg"]["from"] == [header] and outputs["Phase_exp_deg"]["kind"] == kind
+
+
+def test_zahner_binary_spectrum_is_refused_with_the_ascii_alternative(tmp_path):
+    path = tmp_path / "V6_eis.ism"
+    path.write_bytes(b"\x00\x00\xff\xff\xff\xfe\x00\x00\x00\x00\x002?\xb9\x99\x99\x99\x99\x99\x9a")
+
+    assert bds.detect_kind(path).kind == "unsupported"
+    with pytest.raises(ConversionError, match="Zahner Thales binary impedance file"):
+        bds.read(path)

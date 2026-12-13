@@ -12,6 +12,7 @@ all historical cycler software versions.
 | `arbin` | Arbin | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common Arbin tabular exports and charge-positive current convention handling. |
 | `maccor` | Maccor | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common Maccor tabular exports, including files with metadata preambles. |
 | `biologic` | BioLogic | `.mpt`, `.mpr`, `.txt`, `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | EC-Lab text exports plus binary `.mpr` through the optional `mpr` extra (`galvani`). |
+| `gamry` | Gamry Framework curves | `.dta` | none declared | `fixture-backed` | `unit-test-backed` | Gamry Framework `.DTA` time-series curves: `PWR800_CHARGE`, `PWR800_DISCHARGE` and the open-circuit potential curve `CORPOT`, which has no current column and is read with zero current. `Im` follows the anodic convention. Overload flags in the `Over` column are counted per position; flags of the auxiliary input (position 11) alone do not mark a record. |
 | `repower` | Repower | `.csv`, `.txt` | none declared | `fixture-backed` | `public-fixture-backed` | Repower CSV-style exports with `Relative Time`, `Voltage(V)`, `Current(A)`, cycle, step, and status columns. |
 | `pec` | PEC | `.csv`, `.txt` | none declared | `fixture-backed` | `public-fixture-backed` | PEC CSV-style exports with total/step time, voltage/current, cycle/step, capacity, energy, and resistance columns. |
 | `novonix` | Novonix | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common Novonix tabular exports. |
@@ -19,6 +20,12 @@ all historical cycler software versions.
 | `scienlab` | Keysight Scienlab | `.csv`, `.txt`, `.tsv` | none declared | `fixture-backed` | `public-fixture-backed` | Delimited measurement reports with `Time`, `Test step`, electrical signals and instrument accumulators. Pure programme markers are retained in the conversion report. |
 | `digatron` | Digatron | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | CSV exports with the information block (`Measurement ID`, `Circuit`, `Program`), a column row starting `Step, Status, Step Time, Prog Time` and a units row. Columns are read only with the units checked on public exports (`[ss.xxx]`, `[V]`, `[A]`, `[Ah]`, `[Wh]`, `[Watt]`, temperature channel `[T1]`). Charge and discharge throughput per step comes from the running counters `AhAccu` and `WhAccu` and is checked against the current. Columns without a name are reported, not read. |
 | `landt` | LANDT | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common LANDT tabular exports. |
+| `nebula` | Nebula BTS | `.xlsx`, `.xls` | none declared | `fixture-backed` | `public-fixture-backed` | Nebula BTS workbooks with Chinese or English sheet names: test information, cycle layer, step layer, programme, log and record layer. The record layer is read; its current is signed with discharge negative. The per-step counters of the last record of each step are checked against the step layer. The temperature channels are not mapped, because the export does not say where each sensor sits; map them with a profile. |
+| `zketech` | ZKETECH EB Tester Software | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | EB Tester Software CSV with its banner block and `Time(S),Cur(A),Vol(V)`. `Cur(A)` is a magnitude; the `Mode` line gives its direction (`D-` modes discharge, `C-` modes charge). |
+| `bitrode` | Bitrode VisuaLCN | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | VisuaLCN CSV with its optional `key, value` lines, a column row starting `Total Time,Cycle,Loop Counter #1` and the closing line count. `Instantaneous Amps` is signed, charge positive, and is checked against `Mode`. Charge and discharge counters run over the whole test. Auxiliary channels that hold one constant value are reported, not read; `Temperature A1` is mapped only by a profile, which says where the sensor sits. |
+| `chroma` | Chroma Battery Pro | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | Battery Pro CSV with the `Recipe Name`, `Lot No.` and `Serial No.` header. `Current(A)` is a magnitude, signed from `Step Mode` or the sign of `Power(W)`; records where the two disagree are counted. `Capacity(Ah)` and `Energy(KWh)` are per-step counters. |
+| `solartron` | Solartron MultiStat | `.xlsx`, `.xls` | none declared | `fixture-backed` | `public-fixture-backed` | MultiStat workbooks with a `File List` sheet and one sheet per data file, each with a `MultiStat_DCData_1.0` header block. Current is signed, charge positive, and is read as amperes only when the header's surface area is 0 or 1. |
+| `elektro-automatik` | EA Elektro-Automatik log | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | EA Power Control logs of bidirectional supplies, with units inside each value and `;` or `,` separators. `I actual` is signed, negative in sink operation. |
 | `generic` | Generic CSV/Excel/MATLAB/Parquet | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `unit-test-backed` | Generic tabular data with recognizable or profile-mapped time, voltage, and current columns. |
 
 The runtime source of truth is:
@@ -89,7 +96,8 @@ Known unsupported inputs include:
 
 - helper files such as README files, labels, procedures, datasheets, and summary
   tables that do not contain raw time-series or EIS data;
-- files without enough information to map time, voltage, and current columns.
+- files without enough information to map time, voltage, and current columns;
+- Zahner Thales `.ism` binary spectra (read the ASCII list that Thales saves with them).
 
 Unsupported helper files are skipped in batch mode. Single-file conversion
 commands report an error when conversion cannot be completed.

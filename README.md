@@ -292,8 +292,10 @@ parentheses. Lower-level adapter data may use internal labels; prefer
 
 ## Supported Format Families
 
-The package includes adapters for NEWARE, Arbin, Maccor, BioLogic, Repower, PEC,
-Novonix, BaSyTec, LANDT, and generic tabular exports. Generic readers support
+The package includes adapters for NEWARE, Arbin, Maccor, BioLogic, Gamry, Repower,
+PEC, Novonix, BaSyTec, Keysight Scienlab, Digatron, LANDT, Nebula, ZKETECH,
+Bitrode, Chroma, Solartron, Elektro-Automatik, and generic tabular exports.
+`docs/supported-formats.md` lists the export each adapter reads. Generic readers support
 delimited text, Excel, MATLAB, and Parquet inputs where the file contains or can
 be mapped to time, voltage, and current columns.
 

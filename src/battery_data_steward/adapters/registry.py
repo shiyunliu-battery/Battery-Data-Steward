@@ -12,20 +12,27 @@ from .arbin import ArbinAdapter
 from .base import Adapter
 from .basytec import BasytecAdapter
 from .biologic import BiologicAdapter
+from .bitrode import BitrodeAdapter
+from .chroma import ChromaAdapter
 from .digatron import DigatronAdapter
+from .elektro_automatik import ElektroAutomatikAdapter
 from .gamry import GamryAdapter
 from .generic import GenericAdapter
 from .landt import LandtAdapter
 from .maccor import MaccorAdapter
+from .nebula import NebulaAdapter
 from .neware import NewareAdapter
 from .novonix import NovonixAdapter
 from .pec import PecAdapter
 from .repower import RepowerAdapter
 from .scienlab import ScienlabAdapter
+from .solartron import SolartronAdapter
+from .zketech import ZketechAdapter
 
 logger = logging.getLogger(__name__)
 
 _ADAPTERS: tuple[Adapter, ...] = (
+    NebulaAdapter(),
     NewareAdapter(),
     ArbinAdapter(),
     MaccorAdapter(),
@@ -38,6 +45,11 @@ _ADAPTERS: tuple[Adapter, ...] = (
     DigatronAdapter(),
     BasytecAdapter(),
     LandtAdapter(),
+    ZketechAdapter(),
+    BitrodeAdapter(),
+    ChromaAdapter(),
+    SolartronAdapter(),
+    ElektroAutomatikAdapter(),
     GenericAdapter(),
 )
 
@@ -73,6 +85,7 @@ def get_adapter(
         "novonix": "novonix",
         "basytec": "basytec",
         "landt": "landt",
+        "ea": "elektro-automatik",
         "generic": "generic",
         "csv": "generic",
     }

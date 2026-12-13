@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Six adapters for testers listed in Battery Data Commons, each checked against the tester documentation where it
+  is published and against complete public exports. Each reads the raw export as the instrument software writes it
+  and declares the source's current-sign convention with its basis:
+  - `nebula`: Nebula BTS workbooks with Chinese or English names (bdc_000409). The record layer is read; the
+    per-step counters of the last record of every step are checked against the step layer
+    (`metadata.nebula.step_capacity_check`, 0 mismatches over 141 steps of a full HPPC file).
+  - `zketech`: EB Tester Software CSV (EBD-A20H; bdc_000050, bdc_000402). `Cur(A)` is a magnitude, signed by the
+    `D-`/`C-` test mode.
+  - `bitrode`: VisuaLCN CSV (FTV; bdc_000011, bdc_000012). Signed current is checked against `Mode`; charge and
+    discharge counters run over the test, and discharge counters recorded as negative are reported as magnitudes.
+  - `chroma`: Battery Pro CSV (17020; bdc_000441). `Current(A)` is signed from `Step Mode`, or from `Power(W)`
+    for waveform steps; records where the two disagree are counted (`metadata.chroma`). `Capacity(Ah)` and
+    `Energy(KWh)` become per-step charge and discharge counters.
+  - `solartron`: MultiStat workbooks (1470E; bdc_000389). All data sheets of the `File List` are read in order;
+    a surface area other than 0 or 1 stops the read.
+  - `elektro-automatik`: EA Power Control logs (EA-PSB 10000; bdc_000397), with units stripped from each value and
+    checked per column.
+- Gamry `CORPOT` curves are read as open-circuit records with zero current. Overload flags in `Over` are counted
+  per position (`metadata.gamry_overloads`); auxiliary-input flags (position 11) alone do not mark a record.
+  `io.gamry_power_tag` is renamed `io.gamry_curve_tag`.
+- Zahner Thales `.ism` binary spectra are refused with a message that names the ASCII list to read instead.
+- Columns stated in kWh (`Energy(KWh)`) are converted to Wh; they were read as Wh before.
+- A profile may give `current_sign_basis` with `raw_current_sign`; the basis is recorded as the evidence of the
+  current-sign normalization. A sign the user declares still takes precedence over the adapter's.
+- `io.excel_sheet_names` is public and closes the workbook it opens.
+
 ## 0.7.9 - 2026-12-09
 
 - Arbin MITS Pro CSV exports with spaced headers (`Test Time (s)`, shared with Novonix and others) are detected as
