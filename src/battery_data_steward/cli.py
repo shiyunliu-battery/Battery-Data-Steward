@@ -497,6 +497,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             converted = sum(record.get("record_type") == "converted" for record in records)
             skipped = sum(record.get("record_type") == "skipped" for record in records)
+            procedures = sum(record.get("record_type") == "procedure" for record in records)
             errors = sum(record.get("status") == "error" for record in records)
             print(
                 json.dumps(
@@ -504,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
                         "files": len(records),
                         "converted": converted,
                         "skipped": skipped,
+                        "procedures": procedures,
                         "errors": errors,
                         "records": records,
                     },

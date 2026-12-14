@@ -33,6 +33,11 @@ provenance entries for current mapping. Audit records add
 - current sign flipped from a known adapter convention;
 - raw current mapped without explicit charge/discharge sign evidence.
 
+When the sign comes from a status column, `metadata["current_sign_normalization"]["direction_labels"]`
+lists every value of that column, what BDS read it as (charge, discharge, rest, or not
+classified), and how many of its rows carry current, so a reader can see which labels set the
+sign and which did not.
+
 The last case is not automatically wrong. It means BDS did not find a source
 status column or adapter-level sign convention strong enough to explain the sign
 semantics. Review voltage, capacity, and procedure context before trusting

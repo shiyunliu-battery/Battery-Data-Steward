@@ -16,6 +16,7 @@ from .api import (
     read_biologic_run,
     read_eis,
     read_eis_monitoring,
+    read_procedure,
     read_with_report,
     validate_eis,
     validate_file,
@@ -37,6 +38,7 @@ from .exceptions import (
 )
 from .export import to_export_frame
 from .inspection import InspectionReport, inspect
+from .procedure import Procedure, ProcedureEnd, ProcedureStep, ProcedureValue, detect_procedure
 from .reporting import (
     render_explain_html,
     write_conversion_report,
@@ -79,6 +81,7 @@ __all__ = [
     "convert_neware_groups",
     "detect",
     "detect_kind",
+    "detect_procedure",
     "doctor",
     "explain",
     "group_biologic_files",
@@ -91,6 +94,11 @@ __all__ = [
     "read_cycle_summary",
     "read_eis",
     "read_eis_monitoring",
+    "read_procedure",
+    "Procedure",
+    "ProcedureEnd",
+    "ProcedureStep",
+    "ProcedureValue",
     "read_with_report",
     "write_export",
     "render_explain_html",

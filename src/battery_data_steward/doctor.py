@@ -130,6 +130,23 @@ def doctor(
             fixture_checklist=fixture_checklist,
         )
 
+    if kind.kind == "procedure":
+        return DoctorReport(
+            input_path=str(input_path),
+            status="procedure",
+            data_kind=kind.to_dict(),
+            detection=detection,
+            selected_adapter=None,
+            confidence=kind.confidence,
+            sheet=sheet,
+            source_columns=source_columns,
+            suggestions=[
+                "This is a procedure file (the programmed steps), not measurement data: read it with "
+                "bds.read_procedure and set it beside the time series it programmed.",
+            ],
+            fixture_checklist=fixture_checklist,
+        )
+
     if kind.kind == "eis":
         return _doctor_eis(
             input_path,

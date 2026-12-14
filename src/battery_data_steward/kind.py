@@ -18,6 +18,7 @@ from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
 from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
 from .mdf import mdf4_signature
+from .procedure import detect_procedure
 from .schema import CANONICAL_COLUMNS, canonical_label_for, symbol_label
 
 
@@ -97,6 +98,16 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
                 {"mdf_version": version},
             )
         return DataKindResult("unsupported", 0.95, "Unrecognized ASAM MDF 4 file header", str(input_path))
+    procedure_format = detect_procedure(input_path)
+    if procedure_format is not None:
+        return DataKindResult(
+            "procedure",
+            0.95,
+            "Maccor procedure file: the steps the instrument was told to run, not measurement data; "
+            "read it with read_procedure",
+            str(input_path),
+            {"procedure_format": procedure_format},
+        )
     if suffix in UNSUPPORTED_SUFFIXES:
         return DataKindResult(
             "unsupported",
@@ -112,13 +123,6 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
             str(input_path),
         )
     sample = sample_text(input_path, limit=8192).lower()
-    if "<maccortestprocedure" in sample or "maccor procedure file" in sample:
-        return DataKindResult(
-            "unsupported",
-            0.95,
-            "file looks like a Maccor procedure/schedule rather than measurement data",
-            str(input_path),
-        )
     if sheet is None:
         for adapter in _LAYOUT_ADAPTERS:
             if adapter.sniff(input_path, sample).confidence >= 0.9:

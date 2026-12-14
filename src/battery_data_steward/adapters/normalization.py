@@ -1013,7 +1013,9 @@ def _apply_current_sign(
         return
 
     current = [None if v is None else float(v) for v in output["current_a"].to_list()]
-    statuses = [_classify_status(v) for v in raw[status_source].to_list()]
+    labels = raw[status_source].to_list()
+    statuses = [_classify_status(v) for v in labels]
+    state.current_sign["direction_labels"] = _direction_labels(status_source, labels, statuses, current)
     unclassified = sum(
         status is None and value not in (None, 0.0) for value, status in zip(current, statuses, strict=True)
     )
@@ -1091,6 +1093,43 @@ def _apply_current_sign(
             state.warnings.append(
                 f"Status column {status_source} had {unknown_count} unrecognized rows. Used {fallback} for those rows."
             )
+
+
+DIRECTION_LABELS_LISTED = 50
+DIRECTION_LABEL_BASIS = (
+    "BDS label vocabulary: single letters and words for charge (C, CHG, charge, CC, CV, ...), discharge "
+    "(D, DCHG, discharge, ...) and rest (R, rest, idle, pause, OCV, ...); a value outside it is not classified "
+    "and does not set the current sign. The vocabulary is BDS's reading of common tester labels, not the "
+    "tester's documentation."
+)
+
+
+def _direction_labels(
+    column: str, labels: list[Any], statuses: list[str | None], current: list[float | None]
+) -> dict[str, Any]:
+    """What each distinct value of the direction column was read as, with its row counts.
+
+    ``direction`` is None for a value BDS does not classify; ``nonzero_current_rows`` says whether such a
+    value matters for the sign (a label on zero-current rows does not).
+    """
+    entries: dict[Any, dict[str, Any]] = {}
+    for label, status, value in zip(labels, statuses, current, strict=True):
+        key = None if label is None else str(label).strip()
+        entry = entries.setdefault(
+            key, {"value": key, "direction": status, "rows": 0, "nonzero_current_rows": 0}
+        )
+        entry["rows"] += 1
+        if value not in (None, 0.0):
+            entry["nonzero_current_rows"] += 1
+    ordered = sorted(entries.values(), key=lambda e: (-e["rows"], "" if e["value"] is None else e["value"]))
+    out: dict[str, Any] = {
+        "column": column,
+        "basis": DIRECTION_LABEL_BASIS,
+        "values": ordered[:DIRECTION_LABELS_LISTED],
+    }
+    if len(ordered) > DIRECTION_LABELS_LISTED:
+        out["values_not_listed"] = len(ordered) - DIRECTION_LABELS_LISTED
+    return out
 
 
 def _warn_unverified_current_sign(state: NormalizationState, message: str) -> None:

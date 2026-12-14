@@ -116,11 +116,19 @@ Supported EIS input families include CSV/Excel impedance tables, Gamry
 `Zreal1`, `Zimg1`). The Digatron export states no frequency or impedance unit,
 so Hz and Ohm are recorded as assumed.
 
+## Procedure Files
+
+Maccor procedure files written as XML (`<MaccorTestProcedure>`, usually `*.000`) are
+detected as the data kind `procedure` and read with `read_procedure` into their
+programmed steps: step type, control mode and set point, limits, end conditions with
+the step each goes to, and report intervals. They hold no measurements. Binary
+procedure files and other testers' schedule formats are not read.
+
 ## Unsupported Inputs
 
 Known unsupported inputs include:
 
-- helper files such as README files, labels, procedures, datasheets, and summary
+- helper files such as README files, labels, datasheets, and summary
   tables that do not contain raw time-series or EIS data;
 - files without enough information to map time, voltage, and current columns;
 - Zahner Thales `.ism` binary spectra (read the ASCII list that Thales saves with them).
