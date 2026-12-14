@@ -112,3 +112,14 @@ def test_native_peis_v11_without_measurements_reports_an_empty_acquisition():
     pytest.importorskip("galvani")
     with pytest.raises(bds.UnsupportedFormatError, match="no recorded measurements"):
         bds.read_eis(FIXTURES.parent / "peis_v11" / "peis-empty.mpr")
+
+
+def test_bt_lab_text_export_saved_as_txt_reads_like_mpt():
+    # BT-Lab writes its ASCII export with an absolute clock in time/s; this one was saved with a .txt name
+    path = FIXTURES.parent / "bt-lab-ascii-excerpt.txt"
+    assert bds.detect_kind(path).kind == "timeseries"
+    output, report = bds.read_with_report(path)
+    assert report.cycler == "biologic" and output.height == 55
+    assert report.metadata["biologic_elapsed_time_derived_from_absolute"]
+    assert output["test_time_s"][0] == 0 and output["test_time_s"].is_sorted()
+    assert output["current_a"].max() == pytest.approx(3.3960461)  # 3.3960461E+003 mA

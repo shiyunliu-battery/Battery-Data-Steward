@@ -10,11 +10,12 @@ from typing import Any
 import polars as pl
 
 from ..exceptions import ConversionError
-from ..io import read_table_with_metadata, read_text
+from ..io import is_biologic_ascii, read_table_with_metadata, read_text
 from ..reports import ColumnProvenance
 from ..schema import ALL_COLUMNS
 from .base import AdapterResult
 from .generic import GenericAdapter
+from .normalization import decimal_separator_from_cells
 
 
 class BiologicAdapter(GenericAdapter):
@@ -87,9 +88,9 @@ class BiologicAdapter(GenericAdapter):
         raw_result = self.read_raw_with_metadata(path, options=options)
         raw = raw_result.data
         clock_source = None
-        if path.suffix.lower() == ".mpt":
+        if is_biologic_ascii(path):
             if raw_result.metadata.get("delimiter") == "\t" and not (profile or {}).get("decimal_separator"):
-                separator = _mpt_decimal_separator(raw)
+                separator = decimal_separator_from_cells(raw)
                 if separator:
                     profile = {**(profile or {}), "decimal_separator": separator}
                     raw_result.metadata["biologic_decimal_separator"] = separator
@@ -229,25 +230,6 @@ def _elapsed_mpt_clock(raw: pl.DataFrame, header: dict[str, Any]) -> tuple[pl.Da
     if source != "Absolute Time":
         frame = frame.rename({source: "Absolute Time"})
     return frame, source
-
-
-def _mpt_decimal_separator(raw: pl.DataFrame) -> str | None:
-    # Tab-separated EC-Lab exports use one decimal mark throughout the
-    # numeric cells. A scientific-notation mantissa resolves comma-vs-thousands
-    # ambiguity even when there are exactly three fractional digits.
-    sample = raw.head(32)
-    marks: set[str] = set()
-    comma_evidence = False
-    for column in sample.columns:
-        if sample[column].dtype.is_float():
-            marks.add(".")
-        elif sample[column].dtype == pl.String:
-            for value in sample[column].drop_nulls():
-                match = re.fullmatch(r"[+-]?\d+([,.])(\d+)([eE][+-]?\d+)?", value.strip())
-                if match:
-                    marks.add(match[1])
-                    comma_evidence |= match[1] == "," and (len(match[2]) != 3 or match[3] is not None)
-    return "," if marks == {","} and comma_evidence else None
 
 
 def _replace_step_time_within_step(result: AdapterResult) -> AdapterResult:

@@ -4,6 +4,7 @@ several cycle counters is the cycle number, and which temperature column is the 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -290,3 +291,13 @@ def test_headers_without_a_role_or_with_another_unit_are_left_alone(header, tmp_
     assert "temperature_t1_deg_c" not in frame.columns
     assert "ambient_temperature_deg_c" not in frame.columns
     assert not [issue for issue in report.validation.issues if issue.code.startswith("temperature-role")]
+
+
+def test_maccor_text_export_reads_thousands_grouped_record_numbers():
+    # Maccor writes Rec as 1,000 from the thousandth record while every measured value has a dot decimal
+    source = Path(__file__).parent / "fixtures" / "maccor" / "text-export-thousands-excerpt.txt"
+    frame, report = bds.read_with_report(source)
+    assert report.cycler == "maccor" and report.validation.valid
+    assert report.metadata["decimal_separator_inferred"] == "."
+    assert frame["record_index"].to_list()[-3:] == [1024, 1025, 1026]
+    assert frame["current_a"][-1] == pytest.approx(-0.55)  # MD = D

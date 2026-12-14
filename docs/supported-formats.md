@@ -11,7 +11,7 @@ all historical cycler software versions.
 | `neware` | NEWARE | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common NEWARE tabular exports, including flat files and workbook-style data where columns can be mapped to canonical time-series fields. |
 | `arbin` | Arbin | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common Arbin tabular exports and charge-positive current convention handling. |
 | `maccor` | Maccor | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `public-fixture-backed` | Common Maccor tabular exports, including files with metadata preambles. |
-| `biologic` | BioLogic | `.mpt`, `.mpr`, `.txt`, `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | EC-Lab text exports plus binary `.mpr` through the optional `mpr` extra (`galvani`). |
+| `biologic` | BioLogic | `.mpt`, `.mpr`, `.txt`, `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | EC-Lab and BT-Lab text exports, also when saved under another name than `.mpt`, plus binary `.mpr` through the optional `mpr` extra (`galvani`). |
 | `gamry` | Gamry Framework curves | `.dta` | none declared | `fixture-backed` | `unit-test-backed` | Gamry Framework `.DTA` time-series curves: `PWR800_CHARGE`, `PWR800_DISCHARGE` and the open-circuit potential curve `CORPOT`, which has no current column and is read with zero current. `Im` follows the anodic convention. Overload flags in the `Over` column are counted per position; flags of the auxiliary input (position 11) alone do not mark a record. |
 | `repower` | Repower | `.csv`, `.txt` | none declared | `fixture-backed` | `public-fixture-backed` | Repower CSV-style exports with `Relative Time`, `Voltage(V)`, `Current(A)`, cycle, step, and status columns. |
 | `pec` | PEC | `.csv`, `.txt` | none declared | `fixture-backed` | `public-fixture-backed` | PEC CSV-style exports with total/step time, voltage/current, cycle/step, capacity, energy, and resistance columns. |
@@ -26,6 +26,7 @@ all historical cycler software versions.
 | `chroma` | Chroma Battery Pro | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | Battery Pro CSV with the `Recipe Name`, `Lot No.` and `Serial No.` header. `Current(A)` is a magnitude, signed from `Step Mode` or the sign of `Power(W)`; records where the two disagree are counted. `Capacity(Ah)` and `Energy(KWh)` are per-step counters. |
 | `solartron` | Solartron MultiStat | `.xlsx`, `.xls` | none declared | `fixture-backed` | `public-fixture-backed` | MultiStat workbooks with a `File List` sheet and one sheet per data file, each with a `MultiStat_DCData_1.0` header block. Current is signed, charge positive, and is read as amperes only when the header's surface area is 0 or 1. |
 | `elektro-automatik` | EA Elektro-Automatik log | `.csv` | none declared | `fixture-backed` | `public-fixture-backed` | EA Power Control logs of bidirectional supplies, with units inside each value and `;` or `,` separators. `I actual` is signed, negative in sink operation. |
+| `cadex` | Cadex | `.txt` | none declared | `fixture-backed` | `unit-test-backed` | Tab-separated graph data with the column row `Time, Status code, Status category, Status color, Pgm code, Pgm step, ...`. `Time` is read in minutes and `mV`/`mA` in milli-units; current is signed, charge positive. `Capacity` is a percentage of the rated capacity and is not mapped. `Temperature` follows the generic rule; the export does not say where the sensor sits. |
 | `generic` | Generic CSV/Excel/MATLAB/Parquet | `.csv`, `.txt`, `.tsv`, `.xlsx`, `.xls`, `.mat`, `.parquet` | none declared | `fixture-backed` | `unit-test-backed` | Generic tabular data with recognizable or profile-mapped time, voltage, and current columns. |
 
 The runtime source of truth is:
@@ -110,8 +111,10 @@ the original values and invalidity flags.
 EIS routing is separate from time-series conversion. Use `detect-kind`,
 `convert-eis`, `read_eis()`, or `batch_convert()` for EIS files.
 
-Supported EIS input families include CSV/Excel impedance tables and Gamry
-`.DTA` files containing a `ZCURVE` table.
+Supported EIS input families include CSV/Excel impedance tables, Gamry
+`.DTA` files containing a `ZCURVE` table, and Digatron EIS exports (`ActFreq`,
+`Zreal1`, `Zimg1`). The Digatron export states no frequency or impedance unit,
+so Hz and Ohm are recorded as assumed.
 
 ## Unsupported Inputs
 

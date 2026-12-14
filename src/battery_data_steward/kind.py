@@ -9,6 +9,7 @@ from typing import Any
 
 import polars as pl
 
+from .adapters.cadex import CadexAdapter
 from .adapters.nebula import NebulaAdapter
 from .adapters.normalization import find_embedded_actual_measurement
 from .adapters.solartron import SolartronAdapter
@@ -77,8 +78,8 @@ UNSUPPORTED_COLUMN_MARKERS = (
 )
 
 
-# Exports whose banner or sheet layout the generic table reader cannot parse; their adapters recognise them.
-_LAYOUT_ADAPTERS = (NebulaAdapter(), SolartronAdapter(), ZketechAdapter())
+# Exports whose banner, sheet layout or unit-only headers the generic rules cannot recognise; their adapters do.
+_LAYOUT_ADAPTERS = (NebulaAdapter(), SolartronAdapter(), ZketechAdapter(), CadexAdapter())
 
 
 def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKindResult:

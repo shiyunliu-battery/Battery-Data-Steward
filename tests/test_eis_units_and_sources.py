@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -451,3 +452,19 @@ def test_zahner_binary_spectrum_is_refused_with_the_ascii_alternative(tmp_path):
     assert bds.detect_kind(path).kind == "unsupported"
     with pytest.raises(ConversionError, match="Zahner Thales binary impedance file"):
         bds.read(path)
+
+
+def test_digatron_eis_export_reads_the_measured_frequency_and_keeps_units_open(tmp_path):
+    # semicolon export with a preamble and a units row that gives [EIS] instead of Hz or Ohm
+    path = Path(__file__).parent / "fixtures" / "digatron" / "eis-export.csv"
+    assert bds.detect_kind(path).kind == "eis"
+    spectrum = bds.read_eis(path)
+    assert spectrum.height == 54
+    assert spectrum["Frequency_Hz"][0] == pytest.approx(6000.0)  # ActFreq, not SetFreq
+    assert spectrum["Zre_exp_Ohm"][0] == pytest.approx(21.02476)
+    assert spectrum["Zim_exp_Ohm"][0] == pytest.approx(8.97041)  # Zimg1 is Im(Z): inductive at 6 kHz
+    assert spectrum["Zim_exp_Ohm"][-1] < 0
+
+    source = _source(bds.convert_eis(path, tmp_path / "out.csv"))
+    assert source["frequency_unit_source"] == "assumed"
+    assert source["impedance_unit_source"] == "assumed"
