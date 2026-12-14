@@ -494,6 +494,15 @@ def read_excel_with_metadata(
 def excel_sheet_names(path: Path) -> list[str]:
     if path.suffix.lower() == ".xlsx":
         return xlsx_sheet_names(path)
+    if path.suffix.lower() == ".xls":
+        import xlrd
+
+        # on_demand reads the sheet list without parsing every sheet
+        try:
+            with xlrd.open_workbook(str(path), on_demand=True) as book:
+                return [str(name) for name in book.sheet_names()]
+        except xlrd.XLRDError:
+            pass  # not a BIFF workbook, such as an xlsx file saved with an .xls name
     with pd.ExcelFile(path) as workbook:
         return [str(name) for name in workbook.sheet_names]
 

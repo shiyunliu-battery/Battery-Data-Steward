@@ -10,6 +10,7 @@ EXCERPT = Path(__file__).parent / "fixtures" / "nebula" / "bts-hppc-pulse-excerp
 
 def test_nebula_workbook_is_detected_and_reads_the_record_layer():
     assert bds.detect(EXCERPT).cycler == "nebula"
+    assert bds.detect_kind(EXCERPT).kind == "timeseries"
 
     _data, report = bds.read_with_report(EXCERPT)
 
@@ -39,11 +40,13 @@ ENGLISH = Path(__file__).parent / "fixtures" / "nebula" / "bts-english-cv-excerp
 
 def test_english_export_reads_the_same_layout():
     assert bds.detect(ENGLISH).cycler == "nebula"
+    assert bds.detect_kind(ENGLISH).reason == "Nebula BTS export detected"
 
     data, report = bds.read_with_report(ENGLISH)
 
     assert report.validation.valid
     assert report.metadata["selected_sheets"] == ["Record layer"]
+    assert report.metadata["sheet_name"] == "Record layer"
     assert report.metadata["source_context"]["test"]["Step file"] == "SOC adjustment"
     assert report.metadata["nebula"]["step_capacity_check"]["steps_compared"] == 1
     assert report.metadata["nebula"]["step_capacity_check"]["steps_over_resolution"] == 0

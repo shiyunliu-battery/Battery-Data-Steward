@@ -9,7 +9,10 @@ from typing import Any
 
 import polars as pl
 
+from .adapters.nebula import NebulaAdapter
 from .adapters.normalization import find_embedded_actual_measurement
+from .adapters.solartron import SolartronAdapter
+from .adapters.zketech import ZketechAdapter
 from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
 from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
@@ -74,6 +77,10 @@ UNSUPPORTED_COLUMN_MARKERS = (
 )
 
 
+# Exports whose banner or sheet layout the generic table reader cannot parse; their adapters recognise them.
+_LAYOUT_ADAPTERS = (NebulaAdapter(), SolartronAdapter(), ZketechAdapter())
+
+
 def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKindResult:
     input_path = Path(path)
     suffix = input_path.suffix.lower()
@@ -111,6 +118,16 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
             "file looks like a Maccor procedure/schedule rather than measurement data",
             str(input_path),
         )
+    if sheet is None:
+        for adapter in _LAYOUT_ADAPTERS:
+            if adapter.sniff(input_path, sample).confidence >= 0.9:
+                return DataKindResult(
+                    "timeseries",
+                    0.9,
+                    f"{adapter.display_name} export detected",
+                    str(input_path),
+                    {"adapter": adapter.id},
+                )
     if suffix in {".xls", ".xlsx"}:
         neware_excel_kind = _detect_neware_excel_kind(input_path, sheet=sheet)
         if neware_excel_kind is not None:

@@ -127,6 +127,7 @@ class NebulaAdapter(GenericAdapter):
             "source_format": path.suffix.lower().lstrip("."),
             "backend": "pandas",
             "sheet_names": sheet_names,
+            "sheet_name": names["records"],
             "selected_sheets": [names["records"]],
             "raw_rows": records.height,
             "raw_columns": list(records.columns),
