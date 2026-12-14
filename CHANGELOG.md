@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.13 - 2026-12-14
 
 - `read_procedure` reads Maccor procedure files (XML, `<MaccorTestProcedure>`): each step's type, control mode
   and set point, limits, end conditions with the step each goes to, and report intervals, every value with its
