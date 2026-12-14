@@ -15,3 +15,10 @@ two columns that have no name, and a row whose only value is in such a column.
 (SHA-256 `102c600734d4d49d90eb15235483bd1ac979a7230f89fbaaf2301a8cfb66ec2e`): the start of a
 charge step and of a discharge step, the latter with values in the unnamed column between
 `WhAccu` and `Watt`.
+
+`eis-export.csv` is a complete Digatron EIS export in Phillip Kollmeyer, *Panasonic 18650PF Li-ion Battery Data*,
+[Mendeley Data 10.17632/wykht8y7tg.1](https://doi.org/10.17632/wykht8y7tg.1), CC BY 4.0 (Battery Data Commons
+`bdc_000016`): `Panasonic 18650PF Data/25degC/EIS/3541_EIS00001.csv` (SHA-256
+`419c8cdc9f23730d93d998614632c2449872609dc6a074117c8c1dee94448b47`), copied unchanged except for LF line
+endings (the source file uses CRLF). Its units row gives
+`[EIS]` for the impedance and frequency columns instead of a unit.

@@ -370,7 +370,7 @@ def read_with_report(
     input_path = Path(path)
     _ensure_input_file(input_path)
     try:
-        profile_data = load_profile(profile)
+        profile_data = _with_export_current_sign(input_path, load_profile(profile))
         options = {
             "sheet": sheet,
             "encoding": profile_data.get("encoding"),
@@ -535,18 +535,65 @@ def convert(
         current_sign_check=current_sign_check,
         sheet=sheet,
     )
-    output_path = Path(output_path)
     logger.info("writing converted data input=%s output=%s format=%s", input_path, output_path, format)
+    return _write_export(
+        df,
+        report,
+        Path(output_path),
+        format=format,
+        target=target,
+        metadata=metadata,
+        report_path=report_path,
+        report_formats=report_formats,
+        write_sidecars=write_sidecars,
+        json_sidecar=write_sidecars or None,
+    )
+
+
+def write_export(
+    data: pl.DataFrame,
+    report: ConversionReport,
+    output_path: str | Path,
+    format: str = "parquet",
+    target: str = "bds",
+    metadata: dict[str, Any] | str | Path | None = None,
+) -> ConversionReport:
+    """Write data returned by ``read_with_report`` and its conversion report beside it.
+
+    The report, ``<output>.conversion-report.json``, records the SHA-256 of the written file. When
+    ``read_with_report`` reads that file again it takes the current sign convention from the report, so the
+    evidence the first read established is not lost.
+    """
+    return _write_export(
+        data, report, Path(output_path), format=format, target=target, metadata=metadata, json_sidecar=True
+    )
+
+
+def _write_export(
+    df: pl.DataFrame,
+    report: ConversionReport,
+    output_path: Path,
+    *,
+    format: str,
+    target: str,
+    metadata: dict[str, Any] | str | Path | None,
+    report_path: str | Path | None = None,
+    report_formats: tuple[str, ...] | list[str] | str | None = None,
+    write_sidecars: bool = False,
+    json_sidecar: bool | None = None,
+) -> ConversionReport:
+    """Write an export; ``json_sidecar`` None writes the JSON report only when the source gave evidence."""
     export_df = to_export_frame(df, target=target)
     try:
         write_dataframe(export_df, output_path, fmt=format)
+        with output_path.open("rb") as written:
+            report.metadata["output_sha256"] = file_digest(written, "sha256").hexdigest()
     except BatteryDataStewardError:
         raise
     except OSError as exc:
         raise FileIOError(f"Could not write {output_path}: {exc}") from exc
 
-    user_metadata = _load_metadata(metadata)
-    _apply_conversion_user_metadata(report, user_metadata)
+    _apply_conversion_user_metadata(report, _load_metadata(metadata))
     _set_export_report_metadata(report, df, export_df, target=target)
     report.output_path = str(output_path)
     report.columns = list(export_df.columns)
@@ -559,7 +606,7 @@ def convert(
                 report_path,
                 report_formats=report_formats,
             )
-        elif write_sidecars or _has_source_evidence(report):
+        elif json_sidecar or (json_sidecar is None and _has_source_evidence(report)):
             _write_json_conversion_sidecar(report, output_path)
 
         if write_sidecars and report.metadata:
@@ -931,13 +978,36 @@ def _has_source_evidence(report: ConversionReport) -> bool:
 
 
 def _apply_conversion_user_metadata(report: ConversionReport, user_metadata: dict[str, Any]) -> None:
-    protected_keys = (*_SOURCE_EVIDENCE_KEYS, "current_sign_normalization")
+    protected_keys = (*_SOURCE_EVIDENCE_KEYS, "current_sign_normalization", "output_sha256")
     user_metadata = {key: value for key, value in user_metadata.items() if key not in protected_keys}
     report.metadata.update(user_metadata)
 
 
 def _json_conversion_sidecar(output_path: Path) -> Path:
     return output_path.with_suffix(output_path.suffix + ".conversion-report.json")
+
+
+def _with_export_current_sign(path: Path, profile: dict[str, Any]) -> dict[str, Any]:
+    """The profile, with the current sign of a BDS export taken from the conversion report written beside it.
+
+    An export holds no evidence of its sign convention. Its report does, and is trusted only while the SHA-256 it
+    records is that of the file being read; a sign the profile declares takes precedence.
+    """
+    sidecar = _json_conversion_sidecar(path)
+    if profile.get("raw_current_sign") or not sidecar.is_file():
+        return profile
+    try:
+        recorded = json.loads(sidecar.read_text(encoding="utf-8")).get("metadata") or {}
+        with path.open("rb") as handle:
+            matches = recorded.get("output_sha256") == file_digest(handle, "sha256").hexdigest()
+    except (OSError, ValueError, AttributeError):
+        return profile
+    sign = (recorded.get("current_sign_normalization") or {}).get("effective_sign")
+    if not matches or sign not in {"charge-positive", "discharge-positive"}:
+        return profile
+    evidence = recorded["current_sign_normalization"].get("evidence") or "not recorded"
+    basis = f"BDS conversion report {sidecar.name} (SHA-256 of this file verified); first read: {evidence}"
+    return {**profile, "raw_current_sign": sign, "current_sign_basis": basis}
 
 
 def _write_json_conversion_sidecar(report: ConversionReport, output_path: Path) -> None:

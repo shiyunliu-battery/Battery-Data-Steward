@@ -19,6 +19,7 @@ from .api import (
     read_with_report,
     validate_eis,
     validate_file,
+    write_export,
 )
 from .audit import AuditRecord, AuditReport, audit, audit_file
 from .cycle_summary import read_cycle_summary
@@ -91,6 +92,7 @@ __all__ = [
     "read_eis",
     "read_eis_monitoring",
     "read_with_report",
+    "write_export",
     "render_explain_html",
     "summarize_cycles",
     "summarize_steps",

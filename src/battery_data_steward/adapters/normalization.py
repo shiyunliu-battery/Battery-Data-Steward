@@ -379,7 +379,8 @@ def _find_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
     slugs = {_slug(c): c for c in columns}
     for candidate in candidates:
         key = _slug(candidate)
-        if key in slugs:
+        # the slug drops a "%": a percentage, such as capacity as a share of the rating, is not the quantity itself
+        if key in slugs and (_source_unit(str(slugs[key])) == "%") == (_source_unit(str(candidate)) == "%"):
             return slugs[key]
     return None
 
@@ -1226,6 +1227,29 @@ def _duration_series(
         numeric = _parse_number(value, decimal_separator=decimal_separator)
         values.append(numeric * numeric_factor if numeric is not None else _parse_duration(value))
     return pl.Series(series.name, values, dtype=pl.Float64)
+
+
+def decimal_separator_from_cells(raw: pl.DataFrame) -> str | None:
+    """The decimal mark of a table whose numeric cells show only one, or None.
+
+    A comma counts only where it cannot be a thousands group: a fractional part other than three digits, or a
+    scientific-notation mantissa. A table with dot decimals, read as such, lets ``1,000`` be a grouped integer.
+    """
+    sample = raw.head(32)
+    marks: set[str] = set()
+    comma_evidence = False
+    for column in sample.columns:
+        if sample[column].dtype.is_float():
+            marks.add(".")
+        elif sample[column].dtype == pl.String:
+            for value in sample[column].drop_nulls():
+                match = re.fullmatch(r"[+-]?\d+([,.])(\d+)([eE][+-]?\d+)?", value.strip())
+                if match:
+                    marks.add(match[1])
+                    comma_evidence |= match[1] == "," and (len(match[2]) != 3 or match[3] is not None)
+    if marks == {","}:
+        return "," if comma_evidence else None
+    return "." if marks == {"."} else None
 
 
 def _parse_number(value: Any, *, decimal_separator: str | None = None) -> float | None:

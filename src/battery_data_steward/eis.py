@@ -12,7 +12,7 @@ from typing import Any
 import polars as pl
 
 from .exceptions import ConversionError
-from .io import read_table_with_metadata, write_dataframe
+from .io import is_biologic_ascii, read_table_with_metadata, write_dataframe
 from .reports import ValidationIssue, ValidationReport
 
 EIS_SCHEMA_VERSION = "eis-2026-05"
@@ -326,6 +326,7 @@ def _read_eis(
         else:
             warnings.warn(message, UserWarning, stacklevel=3)
         raw = raw.filter(~monitoring)
+    raw = _separate_digatron_messages(raw, notes, report=report_monitoring)
     generated: dict[str, dict[str, str]] = {}
     raw = _add_frequency_values_from_sibling(input_path, raw, notes, generated)
     return _normalize_eis_frame(raw, phase_unit=phase_unit, units=units, notes=notes, generated=generated)
@@ -334,7 +335,7 @@ def _read_eis(
 def _ec_lab_geis_monitoring_mask(path: Path, raw: pl.DataFrame) -> pl.Series | None:
     """Recognize the native GEIS layout that records electrical samples without a frequency."""
     columns = ("freq/Hz", *_EC_LAB_GEIS_IMPEDANCE, *_EC_LAB_GEIS_MONITORING)
-    if path.suffix.lower() != ".mpt" or not set(columns).issubset(raw.columns):
+    if not is_biologic_ascii(path) or not set(columns).issubset(raw.columns):
         return None
     numeric = raw.select(pl.col(columns).cast(pl.Float64, strict=False))
     frequency = numeric["freq/Hz"]
@@ -359,6 +360,44 @@ def _ec_lab_geis_monitoring_mask(path: Path, raw: pl.DataFrame) -> pl.Series | N
     if not valid_frequencies.all() or not valid_monitoring.filter(zero.fill_null(False)).all():
         return None
     return zero
+
+
+_DIGATRON_EIS = ("Status", "ActFreq", "Zreal1", "Zimg1")
+
+
+def _separate_digatron_messages(
+    raw: pl.DataFrame, notes: list[ValidationIssue], *, report: bool
+) -> pl.DataFrame:
+    """Leave out the message records (Status MSG) of a Digatron EIS export, which hold no frequency or impedance,
+    and record which rows they were."""
+    if not set(_DIGATRON_EIS).issubset(raw.columns):
+        return raw
+    empty = pl.all_horizontal(pl.col(_DIGATRON_EIS[1:]).cast(pl.String).str.strip_chars().fill_null("") == "")
+    messages = raw.select(
+        (pl.col("Status").cast(pl.String).str.strip_chars() == "MSG").fill_null(False) & empty
+    )
+    mask = messages.to_series()
+    if not mask.any():
+        return raw
+    rows = mask.arg_true().to_list()
+    message = (
+        f"Left out {len(rows)} Digatron message record(s) (Status MSG), which hold no frequency or impedance."
+    )
+    if not report:
+        warnings.warn(message, UserWarning, stacklevel=4)
+    notes.append(
+        ValidationIssue(
+            "info",
+            "eis-digatron-messages",
+            message,
+            details={
+                "message_rows": len(rows),
+                "message_source_ranges": _row_ranges(rows),
+                "row_numbering": "zero-based inclusive ranges in the parsed source table",
+            },
+        )
+    )
+    return raw.filter(~mask)
 
 
 def _row_ranges(rows: list[int]) -> list[list[int]]:
@@ -549,6 +588,7 @@ def _normalize_eis_frame(
             "freq/Hz",
             "freq",
             "Freq",
+            "ActFreq",  # Digatron EIS export: the measured frequency (SetFreq is the requested one)
         ),
     )
     zmod_col = _find_column(
@@ -601,6 +641,7 @@ def _normalize_eis_frame(
             "Z1 /Ohm",
             "Z1",
             "Real_Ohm",
+            "Zreal1",  # Digatron EIS export
             _ELECTRIC_REAL_COLUMN,
         ),
     )
@@ -625,6 +666,7 @@ def _normalize_eis_frame(
             "Z2 /Ohm",
             "Z2",
             "Imag_Ohm",
+            "Zimg1",  # Digatron EIS export: Im(Z), positive where the cell is inductive
             *_ELECTRIC_IMAGINARY_COLUMNS,
         ),
     )

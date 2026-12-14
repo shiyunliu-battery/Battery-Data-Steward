@@ -160,6 +160,19 @@ Available targets are discoverable with:
 bds.list_export_targets()
 ```
 
+### `write_export`
+
+```python
+frame, report = bds.read_with_report("cell.csv")
+bds.write_export(frame, report, "cell.bds.parquet")
+```
+
+Writes data that `read_with_report` returned, in the same formats and targets as `convert`, and always writes the
+conversion report beside it as `<output filename>.conversion-report.json`. The report records the SHA-256 of the
+written file (`metadata.output_sha256`). When `read_with_report` reads the export again, it takes the current sign
+convention from that report while the file still matches the recorded SHA-256, so the sign established on the
+first read is not reported as unverified. A sign declared in the profile takes precedence.
+
 ## EIS Conversion
 
 ### `read_eis`

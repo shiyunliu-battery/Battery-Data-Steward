@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+Fixes from a local Battery Context run over Battery Data Commons datasets.
+
+- `write_export` writes data returned by `read_with_report` with its conversion report beside it; the report
+  records the SHA-256 of the written file (`metadata.output_sha256`, also set by `convert`). `read_with_report`
+  takes the current sign of such an export from its report while the SHA-256 matches. Before, a charge-positive
+  Arbin read lost its sign evidence once written to Parquet, and the export was reported as unverified
+  (LG HG2 endurance runs, bdc_000250).
+- BT-Lab and EC-Lab text exports saved with a `.txt` name are read like `.mpt`, recognised by their first line.
+  They were read as 0 rows (bdc_000100, LG M50T and Samsung 30Q).
+- A BT-Lab header that reads `Acquisition started on : Date Not Found - Start set to <date>` gives the start
+  BT-Lab set as the clock origin (`metadata.biologic_acquisition_start_set_by_software`). Such a file was refused
+  and fell back to the generic reader with no test time (bdc_000100, `M50_50SOC_30deg_cell2_test109_CF8.txt`).
+- Maccor text exports that group `Rec` in thousands (`1,000`) are read: the decimal mark is inferred from the
+  measured values when the profile gives none (`metadata.decimal_separator_inferred`). The BioLogic reader uses
+  the same rule (bdc_000154, bdc_000272).
+- Digatron EIS exports are read: `ActFreq`, `Zreal1` and `Zimg1` (Im(Z)), with the units recorded as assumed
+  (bdc_000016).
+- `detect_kind` reports a table with impedance columns but no positive frequency as unsupported, not EIS: the
+  Digatron test-section summary beside the EIS exports holds zeros and no spectrum (bdc_000016, `3541_TS003152.csv`).
+- Digatron message records (`Status` MSG) with no frequency or impedance are left out of an EIS read and reported
+  (`eis-digatron-messages`, with their rows); before, they stopped the read (bdc_000016, `3576_EIS00006.csv`).
+- `cadex`: Cadex graph data in tab-separated text (CALCE CS2 cells, bdc_000002). `Time` is in minutes and
+  `Capacity` is a percentage of the rated capacity, not mapped.
+- A percentage column (`Capacity (%)`) no longer matches a quantity alias by name alone.
+
 ## 0.7.11 - 2026-12-14
 
 - `detect_kind` reports Nebula BTS workbooks, Solartron MultiStat workbooks and ZKETECH EB Tester Software CSV as

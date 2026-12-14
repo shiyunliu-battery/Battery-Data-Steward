@@ -159,3 +159,24 @@ def test_empty_eis_and_unknown_schema_fail_validation():
     assert not bds.validate_eis(frame).valid
     nonempty = pl.DataFrame({"Frequency_Hz": [1000.0], "Zre_exp_Ohm": [0.1], "Zim_exp_Ohm": [-0.01]})
     assert not validate_eis(nonempty, schema_version="unknown").valid
+
+
+def test_an_export_keeps_its_current_sign_through_its_conversion_report(tmp_path):
+    source = tmp_path / "pack.csv"
+    source.write_text("Test Time (s),Voltage [V],Current (A)\n0,4.1,-0.5\n1,4.0,-0.5\n2,4.0,0.5\n")
+    frame, report = bds.read_with_report(
+        source, cycler="generic", profile={"raw_current_sign": "charge-positive"}
+    )
+    export = tmp_path / "pack.bds.parquet"
+    bds.write_export(frame, report, export)
+
+    _, again = bds.read_with_report(export)
+    sign = again.metadata["current_sign_normalization"]
+    assert sign["effective_sign"] == "charge-positive" and sign["status"] == "preserved"
+    assert sign["evidence"].startswith("BDS conversion report pack.bds.parquet.conversion-report.json")
+    assert not any(issue.code == "current-sign-unverified" for issue in again.validation.issues)
+
+    # a file changed after it was written no longer matches the recorded SHA-256
+    frame.with_columns(current_a=-frame["current_a"]).write_parquet(export)
+    _, changed = bds.read_with_report(export)
+    assert changed.metadata["current_sign_normalization"]["effective_sign"] is None

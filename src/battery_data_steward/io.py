@@ -213,9 +213,10 @@ def read_table_with_metadata(
         )
     text, _encoding = read_text(path, (str(options["encoding"]),) if options.get("encoding") else encodings)
     lines = text.splitlines()
-    eis_layout = _eis_text_layout(lines) if suffix != ".mpt" else None
+    biologic = is_biologic_ascii(path)
+    eis_layout = _eis_text_layout(lines) if not biologic else None
     if eis_layout is None:
-        header_idx = find_biologic_mpt_header_line(text) if suffix == ".mpt" else find_header_line(text)
+        header_idx = find_biologic_mpt_header_line(text) if biologic else find_header_line(text)
         delimiter = infer_delimiter_from_lines(lines[header_idx : header_idx + 25])
     else:
         header_idx, delimiter = eis_layout
@@ -1441,6 +1442,17 @@ def _looks_like_unit_row(values: list[Any]) -> bool:
 
 def _looks_like_generic_columns(columns: list[str]) -> bool:
     return all(re.match(r"^column_\d+$|^_\d+$|^\d+$", str(column), flags=re.IGNORECASE) for column in columns)
+
+
+_BIOLOGIC_ASCII_BANNER = re.compile(rb"(?:EC|BT)-Lab ASCII FILE\s*$", re.IGNORECASE)
+
+
+def is_biologic_ascii(path: Path) -> bool:
+    """An EC-Lab or BT-Lab text export: named .mpt, or saved under another name with the same first line."""
+    if path.suffix.lower() == ".mpt":
+        return True
+    with path.open("rb") as handle:
+        return bool(_BIOLOGIC_ASCII_BANNER.match(handle.readline(64).strip()))
 
 
 def find_biologic_mpt_header_line(text: str) -> int:

@@ -13,6 +13,7 @@ from .base import Adapter
 from .basytec import BasytecAdapter
 from .biologic import BiologicAdapter
 from .bitrode import BitrodeAdapter
+from .cadex import CadexAdapter
 from .chroma import ChromaAdapter
 from .digatron import DigatronAdapter
 from .elektro_automatik import ElektroAutomatikAdapter
@@ -50,6 +51,7 @@ _ADAPTERS: tuple[Adapter, ...] = (
     ChromaAdapter(),
     SolartronAdapter(),
     ElektroAutomatikAdapter(),
+    CadexAdapter(),
     GenericAdapter(),
 )
 

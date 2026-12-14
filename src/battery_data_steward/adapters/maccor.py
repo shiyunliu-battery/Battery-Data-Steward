@@ -9,7 +9,9 @@ import polars as pl
 
 from ..exceptions import UnsupportedFormatError
 from ..io import read_table
+from .base import AdapterResult
 from .generic import GenericAdapter
+from .normalization import decimal_separator_from_cells
 
 
 class MaccorAdapter(GenericAdapter):
@@ -68,6 +70,18 @@ class MaccorAdapter(GenericAdapter):
         "power_w": ("Power", "Power(W)"),
         "internal_resistance_ohm": ("ACImp/Ohms", "DCIR/Ohms", "ACImp (Ohms)", "DCIR (Ohms)"),
     }
+
+    def normalize(
+        self, raw: pl.DataFrame, *, profile: dict[str, Any] | None = None, **kwargs: Any
+    ) -> AdapterResult:
+        # text exports group the record counter in thousands ("1,000") while the measured values use dot decimals
+        separator = None if (profile or {}).get("decimal_separator") else decimal_separator_from_cells(raw)
+        if separator:
+            profile = {**(profile or {}), "decimal_separator": separator}
+        result = super().normalize(raw, profile=profile, **kwargs)
+        if separator:
+            result.metadata["decimal_separator_inferred"] = separator
+        return result
 
     def read_raw(self, path: Path, options: dict[str, Any] | None = None) -> pl.DataFrame:
         raw = read_table(path, options=options)
