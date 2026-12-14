@@ -485,3 +485,21 @@ def test_a_digatron_step_summary_with_zero_frequencies_is_not_a_spectrum(tmp_pat
     kind = bds.detect_kind(path)
 
     assert kind.kind == "unsupported" and "not a spectrum" in kind.reason
+
+
+def test_digatron_message_records_are_left_out_and_reported(tmp_path):
+    lines = (Path(__file__).parent / "fixtures" / "digatron" / "eis-export.csv").read_text().splitlines()
+    columns = lines[29].split(";")
+    message = dict.fromkeys(columns, "")
+    message.update({"Time Stamp": "5/5/2017 4:39:36 AM", "Step": "1", "Status": "MSG"})
+    path = _write(
+        tmp_path / "3576_EIS00006.csv",
+        "\n".join([*lines[:31], ";".join(message[c] for c in columns), *lines[31:]]) + "\n",
+    )
+
+    spectrum = bds.read_eis(path)
+    report = bds.convert_eis(path, tmp_path / "out.csv")
+
+    assert spectrum.height == 54 and spectrum["Frequency_Hz"][0] == pytest.approx(6000.0)
+    (issue,) = _issues(report, "eis-digatron-messages")
+    assert issue.details["message_rows"] == 1 and issue.details["message_source_ranges"] == [[0, 0]]

@@ -21,6 +21,8 @@ Fixes from a local Battery Context run over Battery Data Commons datasets.
   (bdc_000016).
 - `detect_kind` reports a table with impedance columns but no positive frequency as unsupported, not EIS: the
   Digatron test-section summary beside the EIS exports holds zeros and no spectrum (bdc_000016, `3541_TS003152.csv`).
+- Digatron message records (`Status` MSG) with no frequency or impedance are left out of an EIS read and reported
+  (`eis-digatron-messages`, with their rows); before, they stopped the read (bdc_000016, `3576_EIS00006.csv`).
 - `cadex`: Cadex graph data in tab-separated text (CALCE CS2 cells, bdc_000002). `Time` is in minutes and
   `Capacity` is a percentage of the rated capacity, not mapped.
 - A percentage column (`Capacity (%)`) no longer matches a quantity alias by name alone.
