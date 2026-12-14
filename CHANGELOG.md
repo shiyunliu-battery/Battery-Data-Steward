@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `detect_kind` reports Nebula BTS workbooks, Solartron MultiStat workbooks and ZKETECH EB Tester Software CSV as
+  time series. In 0.7.10 it returned `unknown` for them (except English Nebula exports, reported as NEWARE record
+  sheets), although `read` handles them, so callers that route by data kind skipped those files.
+- Nebula reads record the record-layer sheet in `metadata.sheet_name`, as the other single-sheet readers do.
+- `io.excel_sheet_names` reads the sheet list of an `.xls` workbook without parsing its sheets.
+
 ## 0.7.10 - 2026-12-13
 
 - Six adapters for testers listed in Battery Data Commons, each checked against the tester documentation where it

@@ -11,6 +11,7 @@ EXCERPT = Path(__file__).parent / "fixtures" / "solartron" / "multistat-excerpt.
 
 def test_multistat_workbook_joins_its_data_sheets_in_file_list_order():
     assert bds.detect(EXCERPT).cycler == "solartron"
+    assert bds.detect_kind(EXCERPT).kind == "timeseries"
 
     data, report = bds.read_with_report(EXCERPT, strict=False)
 

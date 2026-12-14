@@ -9,6 +9,7 @@ EXCERPT = Path(__file__).parent / "fixtures" / "zketech" / "eb-tester-excerpt.cs
 
 def test_eb_tester_csv_is_detected_with_its_information_block():
     assert bds.detect(EXCERPT).cycler == "zketech"
+    assert bds.detect_kind(EXCERPT).kind == "timeseries"
 
     data, report = bds.read_with_report(EXCERPT)
 
