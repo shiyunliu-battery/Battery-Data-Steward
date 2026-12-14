@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.12 - 2026-12-14
+
 Fixes from a local Battery Context run over Battery Data Commons datasets.
 
 - `write_export` writes data returned by `read_with_report` with its conversion report beside it; the report

@@ -2,7 +2,7 @@
 
 **Inspect. Validate. Trace. Reuse.**
 
-[![Version 0.7.11](https://img.shields.io/badge/version-0.7.11-blue.svg)](CHANGELOG.md)
+[![Version 0.7.12](https://img.shields.io/badge/version-0.7.12-blue.svg)](CHANGELOG.md)
 [![Python >=3.11](https://img.shields.io/badge/Python-%3E%3D3.11-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
