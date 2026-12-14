@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `read_procedure` reads Maccor procedure files (XML, `<MaccorTestProcedure>`): each step's type, control mode
+  and set point, limits, end conditions with the step each goes to, and report intervals, every value with its
+  text and BDS's reading of it. `detect_kind` returns the new kind `procedure` for them (it reported
+  `unsupported`), `batch_convert` writes them as `<name>.procedure.json`, and `explain` and `doctor` name them.
+  Fixtures: two procedure files from TRI's beep (Apache-2.0).
+- When a status or mode column sets the current sign, the conversion report lists each of its values with what
+  BDS read it as (`metadata.current_sign_normalization.direction_labels`): a Maccor `Md` column gives `C`
+  charge, `D` discharge, `R` rest, and leaves `O` and `SBr` unclassified. Before, a reader saw that `Md` set the
+  sign but not what its letters mean.
+
 ## 0.7.12 - 2026-12-14
 
 Fixes from a local Battery Context run over Battery Data Commons datasets.

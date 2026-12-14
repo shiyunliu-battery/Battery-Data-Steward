@@ -157,6 +157,20 @@ def explain(
             ),
         )
 
+    if kind.kind == "procedure":
+        return ExplainReport(
+            input_path=str(input_path),
+            status="procedure",
+            data_kind=kind.to_dict(),
+            sheet=sheet,
+            source_columns=source_columns,
+            repair_policy=repair_policy,
+            recommended_next_action=(
+                "No conversion was attempted: this is a procedure file (the programmed steps), not measurement "
+                "data. Read it with bds.read_procedure."
+            ),
+        )
+
     if kind.kind == "eis":
         return _explain_eis(input_path, kind.to_dict(), source_columns=source_columns, sheet=sheet)
 

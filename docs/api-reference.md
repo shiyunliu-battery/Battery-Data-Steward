@@ -449,7 +449,44 @@ detect_kind(path, sheet=None)
 ```
 
 Returns `DataKindResult` for operational routing. Possible kinds include
-`timeseries`, `eis`, `unsupported`, and `unknown`.
+`timeseries`, `eis`, `procedure`, `unsupported`, and `unknown`. A `procedure` is a
+tester's programme file, not measurement data (`evidence["procedure_format"]`); read it
+with `read_procedure`.
+
+### `read_procedure`
+
+```python
+read_procedure(path)
+detect_procedure(path)
+```
+
+Reads a tester's procedure file into the steps the instrument was told to run. Maccor
+procedure files written as XML (`<MaccorTestProcedure>`, usually `*.000`) are supported;
+`detect_procedure` returns `"maccor-procedure-xml"` for them and `None` otherwise.
+
+Returns a `Procedure` (`to_dict()` for JSON) with the file's SHA-256, the Maccor build and
+file-format versions, the description, and one `ProcedureStep` per step in file order
+(`number` is the step number the instrument's step column uses):
+
+| Field | Meaning |
+| --- | --- |
+| `type`, `kind` | The step type as written (`Dischrge`, `Do 1`) and BDS's name for it: `rest`, `charge`, `discharge`, `loop_start`, `loop_end`, `advance_cycle`, `end`, `charge_function`, `discharge_function`, `waveform`, or `other`. |
+| `mode`, `setpoint` | The control mode (`current`, `voltage`, `power`, `resistance`) and its value. |
+| `limits` | Limits set on the step, such as the voltage limit of a constant-current charge. |
+| `ends` | Each end condition: quantity, operator, value, the step it goes to, and `safety` for a Maccor channel-safety end. |
+| `reports` | How often the instrument records (a time, voltage or current interval). |
+| `loop` | The loop label of a Do or Loop step. |
+
+Every value keeps its text (`text`) next to BDS's reading (`value`, `unit`): a number is read
+in the unit of the step mode (A, V, W, ohm), a `C` suffix as a C-rate (`unit: "C-rate"`),
+`hh:mm:ss` or `d:hh:mm:ss` as seconds, and a loop count as `count`. This reading follows the
+files, not the instrument's documentation (`quantity_basis`). Formulas and waveform names
+keep their text with no number. `issues` lists what BDS could not name, such as a step type
+it does not know or an end condition that goes outside the procedure. Malformed XML and
+binary procedure files raise `UnsupportedFormatError`.
+
+`batch_convert` writes each procedure file it meets as `<name>.procedure.json` (record type
+`procedure`), and `explain` and `doctor` report the status `procedure`.
 
 ### `list_supported_formats`
 
@@ -568,6 +605,13 @@ Time-sampling findings are stored in `metadata["time_sampling"]` when the
 time-series path is used. The record includes policy, expected interval,
 interval confidence, missing sample count, gap locations, interpolation method,
 and inserted row count when repair is applied.
+
+When a status or mode column sets the current sign, `metadata["current_sign_normalization"]["direction_labels"]`
+lists each distinct value of that column with the direction BDS read it as (`charge`, `discharge`,
+`rest`, or `null` for a value it does not classify), its row count, and how many of its rows carry
+a nonzero current. A Maccor `Md` column, for example, gives `C` charge, `D` discharge, `R` rest,
+and leaves `O` and `SBr` unclassified on zero-current rows. The `basis` says that this is BDS's
+label vocabulary, not the tester's documentation.
 
 Current-sign and step/cycle sanity findings are stored in
 `metadata["current_sign_sanity"]`, `metadata["current_sign_confidence"]`,

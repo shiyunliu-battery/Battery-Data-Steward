@@ -46,6 +46,8 @@ from .export import (
 from .io import read_bds_like, write_dataframe, write_json, write_jsonl
 from .kind import DataKindResult
 from .kind import detect_kind as _detect_kind
+from .procedure import Procedure
+from .procedure import read_procedure as _read_procedure
 from .profiles import load_profile, profile_column_map
 from .quality import quality_checks
 from .reports import ColumnProvenance, ConversionReport, DetectionResult, ValidationIssue, ValidationReport
@@ -229,6 +231,15 @@ def detect(path: str | Path) -> DetectionResult:
         return detect_adapter(input_path)
     except OSError as exc:
         raise FileIOError(f"Could not inspect {input_path}: {exc}") from exc
+
+
+def read_procedure(path: str | Path) -> Procedure:
+    """Read a tester's procedure file (the programmed steps), not measurement data.
+
+    Supports Maccor procedure XML. Returns a :class:`Procedure` (``to_dict()`` for JSON). See
+    ``battery_data_steward.procedure`` for how values are read.
+    """
+    return _read_procedure(path)
 
 
 def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKindResult:
@@ -1249,6 +1260,21 @@ def _batch_convert_one(
                         "record_type": "skipped",
                         "output_path": None,
                         "skip_reason": kind.reason,
+                        **base_record,
+                    }
+                )
+                continue
+            if kind.kind == "procedure":
+                procedure = read_procedure(path)
+                procedure_path = output_root / relative.parent / f"{relative.stem}.procedure.json"
+                procedure_path.parent.mkdir(parents=True, exist_ok=True)
+                procedure_path.write_text(json.dumps(procedure.to_dict(), indent=2), encoding="utf-8")
+                records.append(
+                    {
+                        "status": "ok",
+                        "record_type": "procedure",
+                        "output_path": str(procedure_path),
+                        "procedure": procedure.summary(),
                         **base_record,
                     }
                 )
