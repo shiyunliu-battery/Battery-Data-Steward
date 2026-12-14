@@ -468,3 +468,20 @@ def test_digatron_eis_export_reads_the_measured_frequency_and_keeps_units_open(t
     source = _source(bds.convert_eis(path, tmp_path / "out.csv"))
     assert source["frequency_unit_source"] == "assumed"
     assert source["impedance_unit_source"] == "assumed"
+
+
+def test_a_digatron_step_summary_with_zero_frequencies_is_not_a_spectrum(tmp_path):
+    # the test-section summary beside the EIS exports: one row per step, every EIS value zero
+    header = (
+        (Path(__file__).parent / "fixtures" / "digatron" / "eis-export.csv").read_text().splitlines()[:31]
+    )
+    columns = header[29].split(";")
+    row = dict.fromkeys(columns, "0")
+    row.update({"Time Stamp": "4/27/2017 11:52:32 AM", "Step": "37", "Status": "EIS"})
+    path = _write(
+        tmp_path / "3541_TS000001.csv", "\n".join([*header, ";".join(row[c] for c in columns)]) + "\n"
+    )
+
+    kind = bds.detect_kind(path)
+
+    assert kind.kind == "unsupported" and "not a spectrum" in kind.reason

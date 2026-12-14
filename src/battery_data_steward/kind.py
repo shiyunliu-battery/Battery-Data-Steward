@@ -143,6 +143,14 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
 
     columns = [str(column) for column in result.data.columns]
     if looks_like_eis_columns(_populated_columns(result.data)):
+        if not _may_hold_a_spectrum(result.data):
+            return DataKindResult(
+                "unsupported",
+                0.8,
+                "impedance columns without a positive frequency: a step summary, not a spectrum",
+                str(input_path),
+                {"columns": columns},
+            )
         return DataKindResult(
             "eis",
             0.95,
@@ -193,6 +201,26 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
     return DataKindResult(
         "unknown", 0.2, "no known data-kind signature detected", str(input_path), {"columns": columns}
     )
+
+
+# a positive number, with either decimal mark: a non-zero digit before any exponent
+_POSITIVE_NUMBER = r"^\+?[\d.,]*[1-9][\d.,]*(?:[eE][+-]?\d+)?$"
+
+
+def _may_hold_a_spectrum(data: pl.DataFrame) -> bool:
+    """False when a table has rows and no frequency column holds a positive value.
+
+    A Digatron test-section summary carries the EIS columns with zero in each and no spectrum.
+    """
+    frequencies = [column for column in data.columns if "freq" in _slug(column)] if data.height else []
+    for column in frequencies:
+        values = data[column]
+        if values.dtype.is_numeric():
+            if (values.cast(pl.Float64) > 0).any():
+                return True
+        elif values.dtype != pl.String or values.str.strip_chars().str.contains(_POSITIVE_NUMBER).any():
+            return True
+    return not frequencies
 
 
 def _populated_columns(data: pl.DataFrame) -> list[str]:
