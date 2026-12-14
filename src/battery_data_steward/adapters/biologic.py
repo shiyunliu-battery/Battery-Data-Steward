@@ -152,11 +152,16 @@ def _parse_biologic_header_metadata(text: str) -> dict[str, Any]:
         if not separator or not clean_value:
             continue
         if clean_key == "acquisition started on":
-            started = _parse_biologic_datetime(clean_value)
+            # BT-Lab writes "Date Not Found - Start set to <date>" when it lost the date: the start it set is used
+            set_start = re.search(r"start set to\s+(.+)$", clean_value, flags=re.IGNORECASE)
+            stated = set_start[1].strip() if set_start else clean_value
+            started = _parse_biologic_datetime(stated)
             if started is not None:
                 metadata["biologic_acquisition_started_at"] = started.isoformat(timespec="milliseconds")
-                metadata["biologic_acquisition_started_at_raw"] = clean_value
+                metadata["biologic_acquisition_started_at_raw"] = stated
                 metadata["biologic_datetime_timezone"] = "unspecified"
+                if set_start:
+                    metadata["biologic_acquisition_start_set_by_software"] = clean_value
         elif clean_key == "technique started on":
             started = _parse_biologic_datetime(clean_value)
             if started is not None:

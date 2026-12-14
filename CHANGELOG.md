@@ -11,6 +11,9 @@ Fixes from a local Battery Context run over Battery Data Commons datasets.
   (LG HG2 endurance runs, bdc_000250).
 - BT-Lab and EC-Lab text exports saved with a `.txt` name are read like `.mpt`, recognised by their first line.
   They were read as 0 rows (bdc_000100, LG M50T and Samsung 30Q).
+- A BT-Lab header that reads `Acquisition started on : Date Not Found - Start set to <date>` gives the start
+  BT-Lab set as the clock origin (`metadata.biologic_acquisition_start_set_by_software`). Such a file was refused
+  and fell back to the generic reader with no test time (bdc_000100, `M50_50SOC_30deg_cell2_test109_CF8.txt`).
 - Maccor text exports that group `Rec` in thousands (`1,000`) are read: the decimal mark is inferred from the
   measured values when the profile gives none (`metadata.decimal_separator_inferred`). The BioLogic reader uses
   the same rule (bdc_000154, bdc_000272).

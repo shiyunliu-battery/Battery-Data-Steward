@@ -123,3 +123,19 @@ def test_bt_lab_text_export_saved_as_txt_reads_like_mpt():
     assert report.metadata["biologic_elapsed_time_derived_from_absolute"]
     assert output["test_time_s"][0] == 0 and output["test_time_s"].is_sorted()
     assert output["current_a"].max() == pytest.approx(3.3960461)  # 3.3960461E+003 mA
+
+
+def test_bt_lab_start_set_by_the_software_is_the_clock_origin(tmp_path):
+    # BT-Lab writes this header when it lost the acquisition date; the records keep absolute times
+    path = tmp_path / "cell2_test109.txt"
+    path.write_bytes(
+        b"BT-Lab ASCII FILE\r\nNb header lines : 4    \r\n"
+        b"Acquisition started on : Date Not Found - Start set to 04/07/2022 11:51:05.46   \r\n"
+        b"time/s\tEcell/V\tI/mA\t\t\r\n"
+        b"04/07/2022 11:51:05.46\t3.6422460E+000\t0.0000000E+000\t0\r\n"
+        b"04/07/2022 11:52:05.46\t3.6422460E+000\t-1.0000000E+003\t0\r\n"
+    )
+    output, report = bds.read_with_report(path)
+    assert report.cycler == "biologic"
+    assert output["test_time_s"].to_list() == [0.0, 60.0]
+    assert report.metadata["biologic_acquisition_start_set_by_software"].startswith("Date Not Found")
