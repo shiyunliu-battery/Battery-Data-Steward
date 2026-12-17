@@ -44,7 +44,7 @@ from .export import (
     list_export_targets as _list_export_targets,
 )
 from .io import read_bds_like, write_dataframe, write_json, write_jsonl
-from .kind import DataKindResult
+from .kind import DataKindResult, is_arbin_summary
 from .kind import detect_kind as _detect_kind
 from .procedure import Procedure
 from .procedure import read_procedure as _read_procedure
@@ -418,6 +418,11 @@ def read_with_report(
         raise FileIOError(f"Could not read {input_path}: {exc}") from exc
     except Exception as exc:
         raise ConversionError(f"Could not convert {input_path}: {exc}") from exc
+
+    if is_arbin_summary(result.metadata.get("raw_columns") or []):
+        raise ConversionError(
+            "Arbin summary statistics cannot be used as individual time-series measurements."
+        )
 
     sampling = apply_time_sampling_policy(
         result.data,

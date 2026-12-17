@@ -641,7 +641,7 @@ def _read_neware_detail_workbook(
         raise UnsupportedFormatError(f"NEWARE Excel file {path} has no rows in Detail sheets.")
 
     combined = pd.concat(frames, ignore_index=True, sort=False)
-    combined, order_metadata, order_warnings = _check_and_sort_detail_rows(combined, pd)
+    order_metadata, order_warnings = _check_row_order(combined, pd, detail=True)
     warnings.extend(order_warnings)
     metadata.update(order_metadata)
 
@@ -706,7 +706,7 @@ def _read_neware_record_workbook(
         raise UnsupportedFormatError(f"NEWARE Excel file {path} has no rows in record sheets.")
 
     combined = pd.concat(frames, ignore_index=True, sort=False)
-    combined, order_metadata, order_warnings = _check_and_sort_record_rows(combined, pd)
+    order_metadata, order_warnings = _check_row_order(combined, pd, detail=False)
     warnings.extend(order_warnings)
 
     metadata: dict[str, Any] = {
@@ -1382,26 +1382,24 @@ def _looks_like_repeated_header(values: list[Any], header: list[str]) -> bool:
     return comparable == header
 
 
-def _check_and_sort_record_rows(frame: Any, pd: Any) -> tuple[Any, dict[str, Any], list[str]]:
+def _check_row_order(frame: Any, pd: Any, *, detail: bool) -> tuple[dict[str, Any], list[str]]:
+    """Check the export in place. A record counter can reset without the clock resetting."""
     metadata: dict[str, Any] = {"time_order_checked": True}
     warnings: list[str] = []
-    output = frame
+    column = _first_existing(frame.columns, NewareAdapter.column_aliases["record_index"])
+    if column is not None:
+        records = pd.to_numeric(frame[column], errors="coerce")
+        metadata["record_index_monotonic"] = _series_non_decreasing(records)
+        if not metadata["record_index_monotonic"]:
+            warnings.append(f"NEWARE {column} decreases. Retained source row order.")
 
-    datapoint_col = _first_existing(output.columns, NewareAdapter.column_aliases["record_index"])
-    if datapoint_col is not None:
-        records = pd.to_numeric(output[datapoint_col], errors="coerce")
-        record_order_ok = _series_non_decreasing(records)
-        metadata["record_index_monotonic"] = record_order_ok
-        if not record_order_ok:
-            output = (
-                output.assign(__bds_record_sort=records)
-                .sort_values("__bds_record_sort", kind="mergesort")
-                .drop(columns=["__bds_record_sort"])
-                .reset_index(drop=True)
-            )
-            warnings.append(f"NEWARE record rows were sorted by {datapoint_col}.")
+    if detail and "Absolute Time" in frame.columns:
+        times = pd.to_datetime(frame["Absolute Time"], errors="coerce")
+        metadata["absolute_time_monotonic"] = _datetime_series_non_decreasing(times)
+        if not metadata["absolute_time_monotonic"]:
+            warnings.append("NEWARE Detail Absolute Time decreases in source row order.")
 
-    return output, metadata, warnings
+    return metadata, warnings
 
 
 def _matched_step_durations(records: Any, steps: Any | None, record_id: str | None) -> list[dict[str, Any]]:
@@ -1929,36 +1927,6 @@ def _append_cycle_context(frame: Any, cycle_frame: Any, pd: Any) -> tuple[Any, b
     if record_cycles.empty or summary_cycles.empty:
         return frame, False
     return frame, bool(set(record_cycles.astype(int)).issubset(set(summary_cycles.astype(int))))
-
-
-def _check_and_sort_detail_rows(frame: Any, pd: Any) -> tuple[Any, dict[str, Any], list[str]]:
-    metadata: dict[str, Any] = {"time_order_checked": True}
-    warnings: list[str] = []
-    output = frame
-
-    if "Record Index" in output.columns:
-        records = pd.to_numeric(output["Record Index"], errors="coerce")
-        record_order_ok = _series_non_decreasing(records)
-        metadata["record_index_monotonic"] = record_order_ok
-        if not record_order_ok:
-            output = (
-                output.assign(__bds_record_sort=records)
-                .sort_values("__bds_record_sort", kind="mergesort")
-                .drop(columns=["__bds_record_sort"])
-                .reset_index(drop=True)
-            )
-            warnings.append("NEWARE Detail rows were sorted by Record Index.")
-
-    if "Absolute Time" in output.columns:
-        times = pd.to_datetime(output["Absolute Time"], errors="coerce")
-        absolute_time_order_ok = _datetime_series_non_decreasing(times)
-        metadata["absolute_time_monotonic"] = absolute_time_order_ok
-        if not absolute_time_order_ok:
-            warnings.append(
-                "NEWARE Detail Absolute Time values are not monotonic after Record Index ordering."
-            )
-
-    return output, metadata, warnings
 
 
 def _read_neware_auxiliary_tables(

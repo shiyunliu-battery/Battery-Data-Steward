@@ -146,6 +146,14 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
         return DataKindResult("unknown", 0.0, str(exc), str(input_path))
 
     columns = [str(column) for column in result.data.columns]
+    if is_arbin_summary(columns):
+        return DataKindResult(
+            "summary",
+            0.98,
+            "Arbin aggregate statistics without sample identifiers",
+            str(input_path),
+            {"columns": columns, "role": "statistics"},
+        )
     if looks_like_eis_columns(_populated_columns(result.data)):
         if not _may_hold_a_spectrum(result.data):
             return DataKindResult(
@@ -237,6 +245,16 @@ def _populated_columns(data: pl.DataFrame) -> list[str]:
     if data.height == 0:
         return [str(column) for column in data.columns]
     return [str(name) for name in data.columns if data.get_column(name).null_count() < data.height]
+
+
+def is_arbin_summary(columns: list[str]) -> bool:
+    """Recognise the aggregate layout even when the export has been renamed."""
+    names = {_slug(column) for column in columns}
+    return (
+        "datapoint" not in names
+        and {"cycleindex", "chargetimes", "dischargetimes"} <= names
+        and bool(names & {"vmaxoncyclev", "meanvoltagev", "coulombicefficiency"})
+    )
 
 
 def _looks_like_timeseries(columns: list[str]) -> bool:

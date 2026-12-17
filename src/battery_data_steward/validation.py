@@ -113,6 +113,14 @@ def validate(
 def _time_order_issues(df: pl.DataFrame, times: list[float]) -> list[ValidationIssue]:
     ties = []
     reversals = []
+    records = df["record_index"] if "record_index" in df.columns else None
+    jumps = []
+    if records is not None and records.dtype.is_integer():
+        jumps = [
+            i
+            for i, (a, b) in enumerate(pairwise(records), start=2)
+            if a is not None and b is not None and b > a + 1
+        ]
     for row, (previous, current) in enumerate(pairwise(times), start=2):
         if current == previous:
             ties.append(row)
@@ -121,12 +129,17 @@ def _time_order_issues(df: pl.DataFrame, times: list[float]) -> list[ValidationI
 
     out = []
     for rows, level, code, message in (
+        (
+            jumps,
+            "warning",
+            "record-index-jump",
+            "Nonconsecutive record identifiers. Check the export numbering.",
+        ),
         (ties, "warning", "source-time-ties", "Equal timestamps were retained in original record order."),
         (reversals, "error", "backward-test-time", "test_time_s goes backwards in original record order."),
     ):
         if not rows:
             continue
-        records = df["record_index"] if "record_index" in df.columns else None
         intervals = []
         for row in rows[:1000]:
             interval = {
@@ -143,7 +156,7 @@ def _time_order_issues(df: pl.DataFrame, times: list[float]) -> list[ValidationI
                 level,
                 code,
                 message,
-                "test_time_s",
+                "record_index" if code == "record-index-jump" else "test_time_s",
                 {
                     "count": len(rows),
                     "intervals": intervals,
