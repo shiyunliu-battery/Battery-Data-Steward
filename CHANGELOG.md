@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.14.dev0 — Unreleased
+
+- Classify Arbin step and cycle summaries separately and exclude them from measurement reads.
+- Keep Neware rows in source order. Report record-number jumps, equal timestamps
+  and backward time separately. Include source locations and truncation information
+  with suspected sampling gaps.
+
 ## 0.7.13 - 2026-12-14
 
 - `read_procedure` reads Maccor procedure files (XML, `<MaccorTestProcedure>`): each step's type, control mode

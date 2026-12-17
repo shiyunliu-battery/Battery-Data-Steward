@@ -1144,3 +1144,59 @@ def test_step_and_cycle_summaries():
     assert steps.height == 2
     assert cycles.height == 1
     assert cycles["Duration / s"].to_list() == [20.0]
+
+
+@pytest.mark.parametrize("aggregate", ["Mean_Voltage(V)", "V_Max_On_Cycle(V)"])
+def test_arbin_aggregates_are_not_samples(tmp_path, aggregate):
+    from battery_data_steward.exceptions import ConversionError
+
+    path = tmp_path / "renamed.csv"
+    text = (
+        "Test_Time(s),Cycle_Index,Step_Index,Current(A),Voltage(V),Charge_Time(s),Discharge_Time(s),"
+        f"{aggregate}\n1,1,1,1,3,10,50,3\n2,1,2,0,3,20,50,3\n"
+    )
+    path.write_text(text)
+    assert bds.detect_kind(path).kind == "summary"
+    with pytest.raises(ConversionError, match="summary statistics"):
+        bds.read_with_report(path, strict=False, cycler="generic")
+    path.write_text("Data_Point," + text.replace("\n1,", "\n10,1,").replace("\n2,", "\n11,2,"))
+    assert bds.detect_kind(path).kind == "timeseries"
+
+
+def test_sampling_reports_original_record_ids_without_resampling():
+    from battery_data_steward.time_sampling import apply_time_sampling_policy
+
+    frame = pl.DataFrame({"test_time_s": [0.0, 1.0, 1.0, 3.0, 4.0, 5.0], "record_index": range(11, 17)})
+    checked = apply_time_sampling_policy(frame, policy="warn", expected_interval_s=1.0)
+    assert checked.data.equals(frame)
+    gap = checked.metadata["gaps"][0]
+    assert (gap["start_record"], gap["end_record"]) == (13, 14)
+    assert "possible missing" in checked.warnings[0]
+
+
+def test_nonconsecutive_record_identifiers_are_not_filled():
+    from battery_data_steward.validation import validate
+
+    frame = pl.DataFrame(
+        {
+            "test_time_s": [0.0, 1.0, 2.0805],
+            "current_a": [1.0] * 3,
+            "voltage_v": [4.0] * 3,
+            "record_index": [10, 11, 14],
+        }
+    )
+    issue = next(i for i in validate(frame).issues if i.code == "record-index-jump")
+    assert issue.details["intervals"][0]["last_record"] == 14
+    assert issue.details["intervals"][0]["last_time_s"] == 2.0805
+    assert frame.height == 3
+
+
+@pytest.mark.parametrize("detail,column", [(False, "DataPoint"), (True, "Record Index")])
+def test_neware_counter_reset_never_reorders_measurements(detail, column):
+    from battery_data_steward.adapters.neware import _check_row_order
+
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({column: [1, 2, 1], "Current(A)": [1.1, 2.2, 3.3]})
+    metadata, warnings = _check_row_order(frame, pd, detail=detail)
+    assert not metadata["record_index_monotonic"] and "Retained source row order" in warnings[0]
+    assert frame["Current(A)"].tolist() == [1.1, 2.2, 3.3]

@@ -120,13 +120,17 @@ def apply_time_sampling_policy(
         basis = f"using an expected interval of {_format_seconds(expected)} s"
     missing_points = sum(int(gap["missing_count"]) for gap in gaps)
     metadata["missing_points"] = missing_points
-    metadata["gaps"] = [_public_gap(gap) for gap in gaps[:50]]
+    records = df["record_index"] if "record_index" in df.columns else None
+    metadata["gaps"] = [_public_gap(gap, records) for gap in gaps[:50]]
     metadata["gaps_truncated"] = len(gaps) > 50
     if missing_points == 0:
         metadata["status"] = "no-gaps-in-checked-steps" if by_step is not None else "no-gaps"
         return TimeSamplingResult(df, metadata)
 
-    warning = f"Time sampling check found {missing_points} missing sample point(s) {basis}."
+    warning = (
+        f"Time sampling check identified {missing_points} possible missing sample point(s) {basis}. "
+        "A longer interval alone does not establish data loss."
+    )
     if tied:
         warning += f" {tied} interval(s) with equal source timestamps were left out of the check."
     issue = ValidationIssue(
@@ -315,12 +319,17 @@ def _sampling_gaps(
     return gaps
 
 
-def _public_gap(gap: dict[str, Any]) -> dict[str, Any]:
+def _public_gap(gap: dict[str, Any], records: pl.Series | None = None) -> dict[str, Any]:
     times = [
         gap["start_time_s"] + gap["_interval_s"] * step
         for step in range(1, min(int(gap["missing_count"]), 20) + 1)
     ]
+    index = gap["index"]
     return {
+        "start_row": index,
+        "end_row": index + 1,
+        "start_record": records[index] if records is not None else None,
+        "end_record": records[index + 1] if records is not None else None,
         "start_time_s": gap["start_time_s"],
         "end_time_s": gap["end_time_s"],
         "observed_interval_s": gap["observed_interval_s"],
