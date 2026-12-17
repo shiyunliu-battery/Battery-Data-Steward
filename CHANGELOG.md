@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.14.dev0 — Unreleased
+## 0.7.14 - 2026-12-17
 
 - Classify Arbin step and cycle summaries separately and exclude them from measurement reads.
 - Keep Neware rows in source order. Report record-number jumps, equal timestamps
