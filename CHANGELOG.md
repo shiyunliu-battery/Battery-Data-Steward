@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.15 - 2026-12-20
 
 - Record the actual final sample of a temperature onset and keep unspecified auxiliary sensor locations unknown.
 
