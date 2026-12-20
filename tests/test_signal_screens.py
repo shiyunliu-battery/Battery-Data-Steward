@@ -15,7 +15,7 @@ import polars as pl
 import pytest
 
 import bds
-from battery_data_steward.quality import quality_checks
+from battery_data_steward.quality import _ambiguous_ambient_temperature_source, quality_checks
 from battery_data_steward.signal_screens import clock_divergence, screen_issues, temperature_excursions
 
 T0 = 1_549_465_080.0  # 2019-02-06 15:58 UTC
@@ -41,6 +41,26 @@ def _frame(n=400, dt=30.0, *, minute_clock=True, pause_after=None, pause_s=2700.
     if ambient is not None:
         data["ambient_temperature_deg_c"] = ambient
     return pl.DataFrame(data)
+
+
+def test_onset_ends_at_the_last_change_even_with_missing_samples_and_record_gaps():
+    temperatures = np.full(400, 44.3744)
+    temperatures[100:102] = [40.38469, np.nan]
+    temperatures[102:] = 36.92768
+    df = _frame(dt=1, minute_clock=False, ambient=temperatures).with_columns(
+        (pl.col("record_index") + (pl.col("record_index") > 101) * 3).alias("record_index")
+    )
+    (episode,) = temperature_excursions(df)["episodes"]
+    assert episode["open_ended"]
+    assert (episode["start_record"], episode["onset_end_record"]) == (101, 106)
+    assert episode["unix_time_onset_end_s"] == T0 + 102
+    assert episode["channels"][0]["onset_samples"] == 2
+
+
+def test_auxiliary_input_numbers_do_not_establish_ambient_temperature():
+    assert _ambiguous_ambient_temperature_source("Aux_Temperature_1(C)")
+    assert _ambiguous_ambient_temperature_source("Aux Temp 2 [degC]")
+    assert not _ambiguous_ambient_temperature_source("Temperature Chamber [degC]")
 
 
 # ------------------------------------------------------------------------------------------ clocks

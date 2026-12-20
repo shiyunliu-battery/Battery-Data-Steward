@@ -323,7 +323,8 @@ def _ambiguous_ambient_temperature_source(source: str) -> bool:
         return True
     base = re.sub(r"\([^)]*\)|\[[^]]*\]|/.*$", "", lowered).strip()
     slug = "".join(character for character in base if character.isalnum())
-    return slug in {"temperature", "temp", "temp1", "t", "t1"}
+    # An auxiliary input number identifies the input, not the sensor location.
+    return bool(re.fullmatch(r"(?:aux(?:iliary)?)?(?:temperature|temp|t)\d*", slug))
 
 
 def _repeated_step_segments(cycles: list[Any], steps: list[Any]) -> dict[str, Any]:

@@ -353,6 +353,7 @@ def _excursion(
         "recovery_step_c": float(recovery["magnitude"]) if recovery is not None else None,
         "recovery_samples": int(recovery["last"] - recovery["first"] + 1) if recovery is not None else None,
         "onset_row": int(rows[onset["first"]]),
+        "onset_end_row": int(rows[onset["last"] + 1]),
     }
 
 
@@ -386,11 +387,15 @@ def _merge_episodes(
     episodes = []
     for group in groups:
         start = min(e["start_row"] for e in group)
+        # Use the actual last change. Missing samples and skipped record IDs
+        # make start_record + onset_samples - 1 unreliable.
+        onset_end = max(e["onset_end_row"] for e in group)
         end = max(e["end_row"] for e in group)
         first = min(group, key=lambda e: (e["start_row"], e["channel"]))
         onsets = [time_at(e["start_row"]) for e in group]
         episode: dict[str, Any] = {
             "start_row": start,
+            "onset_end_row": onset_end,
             "end_row": end,
             "rows": end - start + 1,
             "direction": group[0]["direction"] if len({e["direction"] for e in group}) == 1 else "mixed",
@@ -403,9 +408,13 @@ def _merge_episodes(
         }
         if wall is not None:
             episode["unix_time_start_s"] = float(wall[start]) if math.isfinite(wall[start]) else None
+            episode["unix_time_onset_end_s"] = (
+                float(wall[onset_end]) if math.isfinite(wall[onset_end]) else None
+            )
             episode["unix_time_end_s"] = float(wall[end]) if math.isfinite(wall[end]) else None
         if "record_index" in df.columns:
             episode["start_record"] = _value(df, "record_index", start)
+            episode["onset_end_record"] = _value(df, "record_index", onset_end)
             episode["end_record"] = _value(df, "record_index", end)
         for column in ("step_index", "cycle_index"):
             if column in df.columns:

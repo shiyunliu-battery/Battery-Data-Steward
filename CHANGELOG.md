@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Record the actual final sample of a temperature onset and keep unspecified auxiliary sensor locations unknown.
+
 ## 0.7.14 - 2026-12-17
 
 - Classify Arbin step and cycle summaries separately and exclude them from measurement reads.
