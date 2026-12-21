@@ -6,7 +6,7 @@ import csv
 import re
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from itertools import pairwise
 from math import isfinite
 from pathlib import Path
@@ -708,6 +708,9 @@ def _read_neware_record_workbook(
     combined = pd.concat(frames, ignore_index=True, sort=False)
     order_metadata, order_warnings = _check_row_order(combined, pd, detail=False)
     warnings.extend(order_warnings)
+    epochs = {part.attrs.get("neware_epoch") for part in frames}
+    epoch = epochs.pop() if len(epochs) == 1 else None
+    combined.attrs["neware_epoch"] = epoch
 
     metadata: dict[str, Any] = {
         "source_format": path.suffix.lower().lstrip("."),
@@ -734,6 +737,7 @@ def _read_neware_record_workbook(
         pd=pd,
     )
     metadata.update(context_metadata)
+    combined.attrs["neware_epoch"] = epoch  # the context join can drop frame attrs
     if context_metadata.get("step_context_alignment") == "refused":
         warnings.append(
             "NEWARE step sheet not joined: its row order, identifiers and record runs did not give a "
@@ -746,7 +750,7 @@ def _read_neware_record_workbook(
         and "__bds_step_row" in combined
         and combined["__bds_step_row"].iloc[0] == 0
         and step_time is not None
-        and _duration_to_seconds(combined[step_time].iloc[0]) == 0
+        and _duration_to_seconds(combined[step_time].iloc[0], epoch) == 0
     ):
         step_sheet = next(name for name in sheet_names if name.strip().casefold() == "step")
         main_label = workbook_labels([p for p, _, _ in test_workbooks])[path]
@@ -1346,6 +1350,8 @@ def _read_excel_sheet_as_pandas(path: Path, sheet: str, pd: Any, *, worksheet_ro
             if worksheet_rows:
                 source_rows.append(row_number)
         frame = pd.DataFrame(columns, index=source_rows if worksheet_rows else None)
+        epoch = getattr(workbook, "epoch", None)
+        frame.attrs["neware_epoch"] = epoch if isinstance(epoch, datetime) else None
         if sheet.strip().lower() in {"step", "record"} or _is_neware_record_sheet(sheet):
             frame.attrs["neware_quanta"] = capacity_quanta(worksheet, header, frame)
         return frame
@@ -1410,7 +1416,7 @@ def _matched_step_durations(records: Any, steps: Any | None, record_id: str | No
         return []
     result = []
     for row, group in records.groupby("__bds_step_row", sort=False):
-        duration = _duration_to_seconds(steps[column].iloc[int(row)])
+        duration = _duration_to_seconds(steps[column].iloc[int(row)], steps.attrs.get("neware_epoch"))
         if duration is not None and isfinite(duration) and duration >= 0:
             item = {
                 "first_row": int(group.index[0]),
@@ -1540,7 +1546,10 @@ def _set_record_clock(
     def duration_clock(column: str | None) -> RecordClock | None:
         if column is None:
             return None
-        seconds = pd.to_numeric(frame[column].map(_duration_to_seconds), errors="coerce").astype(float)
+        epoch = frame.attrs.get("neware_epoch")
+        seconds = pd.to_numeric(
+            frame[column].map(lambda cell: _duration_to_seconds(cell, epoch)), errors="coerce"
+        ).astype(float)
         return RecordClock(column, seconds, _clock_tick(seconds, frame[column]))
 
     elapsed, step = duration_clock(elapsed_col), duration_clock(step_col)
@@ -1652,6 +1661,9 @@ def _set_record_clock(
                 "source_columns": [source],
                 "transform": "copied the recorded NEWARE clock",
             }
+    if step is not None and _has_excel_duration_cells(frame[step.name]):
+        # The copy above keeps the source cells; the mapped step time column carries the parsed seconds.
+        frame[step.name] = step.seconds
     if parsed_source is not None and date_col is not None:
         frame[date_col] = parsed_source
     if tied.any():
@@ -1677,7 +1689,9 @@ def _set_record_clock(
             f"NEWARE {analysis.name}: retained {int(tied.sum())} equal analysis timestamps in record order."
         )
     metadata.update(test_time_source=analysis.name, test_time_duplicate_timestamps_adjusted=False)
-    if analysis is not elapsed:
+    # An elapsed column of Excel durations read as datetimes is not numeric: export the parsed seconds.
+    elapsed_dates = elapsed_col is not None and _has_excel_duration_cells(frame[elapsed_col])
+    if analysis is not elapsed or elapsed_dates:
         frame["BDS test_time_s"] = analysis.seconds
         derived_clocks["BDS test_time_s"] = {"source_columns": clock_sources, "transform": clock_transform}
     metadata["derived_clock_columns"] = derived_clocks
@@ -1844,7 +1858,10 @@ def _step_context_by_order(records: Any, steps: Any, pd: Any) -> Any | None:
     time_col = _first_existing(records.columns, NewareAdapter.column_aliases["step_time_s"])
     if type_col is None or time_col is None or "NEWARE Step Type" not in steps.columns:
         return None
-    seconds = pd.to_numeric(records[time_col].map(_duration_to_seconds), errors="coerce")
+    epoch = records.attrs.get("neware_epoch")
+    seconds = pd.to_numeric(
+        records[time_col].map(lambda cell: _duration_to_seconds(cell, epoch)), errors="coerce"
+    )
     if seconds.isna().any():
         return None
     types = records[type_col].map(_type_key)
@@ -2008,8 +2025,24 @@ def _pandas_to_polars_frame(frame: Any, pd: Any) -> pl.DataFrame:
             if pd.api.types.is_integer_dtype(series.dtype) or pd.api.types.is_float_dtype(series.dtype):
                 columns[str(column)] = pd.to_numeric(series, errors="coerce").to_list()
             else:
-                columns[str(column)] = series.astype("object").where(pd.notna(series), None).to_list()
+                values = series.astype("object").where(pd.notna(series), None).to_list()
+                columns[str(column)] = _stringify_mixed_temporal(values)
         return pl.DataFrame(columns, infer_schema_length=10000)
+
+
+def _has_excel_duration_cells(series: Any) -> bool:
+    """Whether a reader returned any duration cell as a datetime or timedelta rather than a time of day."""
+    return bool(series.map(lambda cell: isinstance(cell, (datetime, timedelta))).any())
+
+
+def _stringify_mixed_temporal(values: list[Any]) -> list[Any]:
+    """Polars cannot hold time and datetime cells in one column; keep each cell's own text instead."""
+    present = [value for value in values if value is not None]
+    if len({type(value) for value in present}) > 1 and any(
+        isinstance(value, (datetime, time, timedelta)) for value in present
+    ):
+        return [None if value is None else str(value) for value in values]
+    return values
 
 
 def _is_neware_detail_sheet(name: str) -> bool:
@@ -2207,9 +2240,38 @@ def _parse_datetime_value(value: Any) -> datetime | None:
     return None
 
 
-def _duration_to_seconds(value: Any) -> float | None:
+_EXCEL_1900_EPOCH = datetime(1899, 12, 30)
+_EXCEL_1904_EPOCH = datetime(1904, 1, 1)
+
+
+def _excel_datetime_seconds(value: datetime, epoch: datetime | None) -> float | None:
+    """Seconds of an Excel duration that a reader returned as a datetime on the workbook's epoch.
+
+    openpyxl skips Excel's phantom 29 Feb 1900, so serials 59.x and 60.x both read as 1900-02-28. That
+    day, any date before 1900 and a value without a known epoch give None rather than a guess.
+    """
+    if epoch is None or value != value:
+        return None
+    if epoch == _EXCEL_1904_EPOCH:
+        base = epoch if value >= epoch else None
+    elif epoch != _EXCEL_1900_EPOCH:
+        base = None
+    elif value >= datetime(1900, 3, 1):
+        base = epoch
+    elif datetime(1900, 1, 1) <= value < datetime(1900, 2, 28):
+        base = datetime(1899, 12, 31)
+    else:
+        base = None
+    return None if base is None else (value - base).total_seconds()
+
+
+def _duration_to_seconds(value: Any, epoch: datetime | None = None) -> float | None:
     if value is None:
         return None
+    if isinstance(value, datetime):
+        return _excel_datetime_seconds(value, epoch)
+    if isinstance(value, timedelta):
+        return value.total_seconds()
     if isinstance(value, (int, float)):
         return float(value)
     text = str(value).strip()
