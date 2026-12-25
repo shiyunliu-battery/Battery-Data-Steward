@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.16 - 2026-12-25
 
 - `autolab`: Metrohm Autolab NOVA exports (bdc_000441), both the impedance sweeps and the charge and rest records
   around them. `zahner`: Zahner Thales ASCII impedance lists (bdc_000080); harmonic records after the spectrum are
