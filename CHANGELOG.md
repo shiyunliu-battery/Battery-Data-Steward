@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `autolab`: Metrohm Autolab NOVA exports (bdc_000441), both the impedance sweeps and the charge and rest records
+  around them. `zahner`: Zahner Thales ASCII impedance lists (bdc_000080); harmonic records after the spectrum are
+  left out and their lines reported (`eis-thd-section`).
+- Gamry impedance `.DTA` files (bdc_000402) and Digatron EIS exports (bdc_000016) are detected by their instrument;
+  they were read as generic tables.
+- Arbin ACIM tables use the recorded `Zreal` and `Zimg` instead of rebuilding them from `Zmod` and `Zphz`.
+- BioLogic `.mpr` GEIS files with monitoring rows are read like their `.mpt` text; an `.mpr` layout galvani does not
+  know is reported as unsupported.
+- Chroma Battery Pro: the signed current is described once in the provenance (it was listed as read and again as signed).
+- ZKETECH: the sign of a discharge test is recorded on `Cur(A)`; its explanation was listed as a column of its own.
+- Clock-divergence events of a source without record numbers name their records by row (`record_index_basis: row`).
+
 ## 0.7.15 - 2026-12-20
 
 - Record the actual final sample of a temperature onset and keep unspecified auxiliary sensor locations unknown.

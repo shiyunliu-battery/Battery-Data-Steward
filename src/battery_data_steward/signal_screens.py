@@ -247,6 +247,8 @@ def _row_context(df: pl.DataFrame, before: int, after: int) -> dict[str, Any]:
         if column in df.columns:
             context[f"{column}_before"] = _value(df, column, before)
             context[f"{column}_after"] = _value(df, column, after)
+    if "record_index" not in df.columns:  # the source numbers no records: name them by row
+        context.update(record_index_before=before, record_index_after=after, record_index_basis="row")
     for column in ("voltage_v", "current_a"):
         if column in df.columns:
             context[f"{column}_before"] = _value(df, column, before)

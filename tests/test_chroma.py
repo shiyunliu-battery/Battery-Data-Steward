@@ -39,3 +39,12 @@ def test_step_counters_split_by_direction_with_kilowatt_hours_in_watt_hours():
     assert discharge["discharge_capacity_ah"][-1] == pytest.approx(0.499)
     assert discharge["discharge_energy_wh"][-1] == pytest.approx(1.7)
     assert set(discharge["charge_capacity_ah"].drop_nulls()) <= {0.0}
+
+
+def test_the_signed_current_is_described_once():
+    # Battery Context compares one description per source column between files (bdc_000441).
+    _data, report = bds.read_with_report(EXCERPT)
+
+    (current,) = [item for item in report.provenance if item.column == "current_a"]
+    assert current.source == "Current(A)"
+    assert current.transform == "magnitude signed by the direction in Step Mode or Power(W)"

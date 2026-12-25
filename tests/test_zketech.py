@@ -42,3 +42,11 @@ def test_charge_or_unstated_mode(tmp_path, mode, first_current):
     assert data["current_a"][2] == pytest.approx(first_current)
     unverified = any("direction of Cur(A) is unverified" in warning for warning in report.warnings)
     assert unverified == (mode == "CP")
+
+
+def test_the_sign_is_recorded_on_the_current_column():
+    _, report = bds.read_with_report(EXCERPT)
+
+    (current,) = [item for item in report.provenance if item.column == "current_a"]
+    assert current.source == "Cur(A)"
+    assert "flipped from discharge-positive" in current.transform and "D-CC" in current.transform

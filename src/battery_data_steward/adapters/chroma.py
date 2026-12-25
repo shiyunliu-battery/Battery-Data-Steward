@@ -111,11 +111,9 @@ class ChromaAdapter(GenericAdapter):
         signed = pl.when(magnitude == 0).then(0.0).otherwise(magnitude * sign).alias("Current(A)")
         counters = [name for name in _COUNTERS if name in raw.columns]
         result = super().normalize(raw.with_columns(signed).drop(counters), **kwargs)
-        result.provenance.append(
-            ColumnProvenance(
-                "current_a", "Current(A)|Step Mode|Power(W)", transform="magnitude signed by direction"
-            )
-        )
+        for item in result.provenance:
+            if item.column == "current_a" and item.source == "Current(A)":
+                item.transform = "magnitude signed by the direction in Step Mode or Power(W)"
         unsigned = sum(
             d is None and m not in (None, 0.0) for d, m in zip(directions, magnitude.to_list(), strict=True)
         )

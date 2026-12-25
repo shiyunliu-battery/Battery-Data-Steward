@@ -9,6 +9,7 @@ from ..exceptions import AmbiguousDetectionError, DetectionError, UnsupportedFor
 from ..io import sample_text
 from ..reports import DetectionResult
 from .arbin import ArbinAdapter
+from .autolab import AutolabAdapter
 from .base import Adapter
 from .basytec import BasytecAdapter
 from .biologic import BiologicAdapter
@@ -28,6 +29,7 @@ from .pec import PecAdapter
 from .repower import RepowerAdapter
 from .scienlab import ScienlabAdapter
 from .solartron import SolartronAdapter
+from .zahner import ZahnerAdapter
 from .zketech import ZketechAdapter
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,8 @@ _ADAPTERS: tuple[Adapter, ...] = (
     SolartronAdapter(),
     ElektroAutomatikAdapter(),
     CadexAdapter(),
+    AutolabAdapter(),
+    ZahnerAdapter(),
     GenericAdapter(),
 )
 

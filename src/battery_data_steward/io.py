@@ -101,7 +101,8 @@ def sample_text(path: str | Path, limit: int = 65536) -> str:
             return text[:limit]
         try:
             result = _read_gamry_zcurve(path, text.splitlines(), encoding)
-            return ("\t".join(str(col) for col in result.data.columns) + "\n")[:limit]
+            header = text.splitlines()[:2]  # EXPLAIN and the experiment TAG
+            return "\n".join([*header, "\t".join(str(col) for col in result.data.columns), ""])[:limit]
         except UnsupportedFormatError:
             return text[:limit]
     text, _encoding = read_text(path)
@@ -225,11 +226,13 @@ def read_table_with_metadata(
     terminal_field = header_line.endswith(delimiter)
     bitrode_footer = _bitrode_csv_footer(lines, header_idx, delimiter, header_line)
     end = bitrode_footer["source_line"] - 1 if bitrode_footer else len(lines)
+    if eis_layout is not None:  # Zahner NFRA lists append harmonic distortion records to the spectrum
+        end = next((i for i in range(header_idx, end) if lines[i].strip() == "THD-data:"), end)
     table_text = "\n".join(lines[header_idx:end])
     separator = delimiter
     if eis_layout is not None and delimiter == " ":
         separator = "\t"
-        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:])
+        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:end])
     source = StringIO(table_text)
     metadata = {
         "source_format": suffix.lstrip(".") or "text",
@@ -242,6 +245,8 @@ def read_table_with_metadata(
         line.strip().lower() == "smooth samples:" for line in lines[:header_idx]
     ):
         metadata["eis_source_label"] = "Smooth samples"
+    if eis_layout is not None and end < len(lines):
+        metadata["eis_thd_source_lines"] = [end + 1, len(lines)]
     if bitrode_footer:
         metadata["source_context"] = {"bitrode_footer": bitrode_footer}
     try:
@@ -663,10 +668,12 @@ def read_biologic_mpr(path: str | Path) -> TableReadResult:
     bio_logic = galvani.BioLogic
     try:
         mpr = bio_logic.MPRfile(str(path))
-    except NotImplementedError:
+    except NotImplementedError as exc:
         peis = _read_biologic_peis_v11(path, bio_logic)
         if peis is None:
-            raise
+            raise UnsupportedFormatError(
+                f"{path.name}: galvani cannot read this .mpr layout ({exc}); export .mpt text from EC-Lab."
+            ) from exc
         return peis
     raw_data = getattr(mpr, "data", None)
     if raw_data is None:
