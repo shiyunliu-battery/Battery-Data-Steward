@@ -103,3 +103,41 @@ def test_mdf_keeps_source_invalid_records_on_the_original_clock(tmp_path):
     assert report.metadata["source_context"]["mdf"]["channels"]["voltage_v"]["invalid_samples"] == 1
     with pytest.raises(bds.ValidationFailed):
         bds.read(path, cycler="generic", profile=profile)
+
+
+def _write_esd(path, chamber=True):
+    """A recording as Keysight ESD writes it: one group per channel, and a record that holds only a time."""
+    clock = np.array([0.5, 1.0, 1.5])
+    invalid = np.array([False, True, False])
+    channels = [("U", "V", [3.2, 0.0, 3.3]), ("I", "A", [41.7, 0.0, 41.6]), ("Qpos", "Ah", [0.0, 0.0, 20.8])]
+    if chamber:
+        channels.append(("ClimaTemp", "°C", [25.0, 0.0, 25.1]))
+    with asammdf.MDF(version="4.10") as mdf:
+        for name, unit, samples in channels:
+            signal = asammdf.Signal(np.array(samples), clock, name=name, unit=unit, invalidation_bits=invalid)
+            mdf.append([signal])
+        mdf.save(path)
+    content = bytearray(path.read_bytes())
+    content[16:24] = b"ESD     "
+    path.write_bytes(content)
+    return path
+
+
+def test_keysight_esd_recording_is_read_without_a_profile(tmp_path):  # bdc_000078
+    path = _write_esd(tmp_path / "esd.mf4")
+    assert (bds.detect(path).cycler, bds.detect_kind(path).kind) == ("scienlab", "timeseries")
+
+    data, report = bds.read_with_report(path)
+
+    assert report.validation.valid
+    columns = ["test_time_s", "voltage_v", "current_a", "ambient_temperature_deg_c"]
+    assert data.select(columns).rows() == [(0.5, 3.2, 41.7, 25.0), (1.5, 3.3, 41.6, 25.1)]
+    assert "step_time_s" not in {item.column for item in report.provenance}
+    context = report.metadata["source_context"]
+    assert context["clock_only_rows"] == [{"time_s": 1.0}]
+    assert (context["mdf"]["program"], context["mdf"]["channels_not_read"]) == ("ESD", ["Qpos"])
+
+
+def test_keysight_esd_recording_needs_no_chamber_sensor(tmp_path):
+    data = bds.read(_write_esd(tmp_path / "esd.mf4", chamber=False))
+    assert data["voltage_v"].to_list() == [3.2, 3.3] and "ambient_temperature_deg_c" not in data.columns

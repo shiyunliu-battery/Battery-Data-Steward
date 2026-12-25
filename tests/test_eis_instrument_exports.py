@@ -2,11 +2,16 @@
 
 import sys
 import types
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import polars as pl
+import pytest
 
 import bds
+from battery_data_steward.exceptions import InconsistentSourceError
+from battery_data_steward.io import read_biologic_mpr
 
 ZAHNER = (
     "File.......:  f0010_bol_nfra - MAY,28.2024\n\nSystem.....:\nPotential..:  3.6580V\n"
@@ -91,8 +96,6 @@ def test_gamry_spectrum_is_recognised_by_its_experiment_tag(tmp_path):  # bdc_00
 
 
 def test_digatron_spectrum_is_recognised_by_its_columns():  # bdc_000016
-    from pathlib import Path
-
     path = Path(__file__).parent / "fixtures" / "digatron" / "eis-export.csv"
     assert bds.detect(path).cycler == "digatron"
 
@@ -126,16 +129,75 @@ def test_mpr_monitoring_rows_are_separated_from_the_spectrum(tmp_path, monkeypat
     assert pl.read_csv(tmp_path / "out.csv")["Zim_exp_Ohm"].to_list() == [0.025]
 
 
-def test_an_mpr_layout_galvani_does_not_know_is_reported(tmp_path, monkeypatch):  # bdc_000394
+def test_an_mpr_layout_galvani_does_not_know_is_reported(tmp_path, monkeypatch):
     def refuse(_path):
-        raise NotImplementedError("Column ID 206 after column Ns is unknown")
+        raise NotImplementedError("Column ID 999 after column Ns is unknown")
 
     reader = types.SimpleNamespace(MPRfile=refuse)
     monkeypatch.setitem(sys.modules, "galvani", types.SimpleNamespace(BioLogic=reader))
-    monkeypatch.setattr("battery_data_steward.io._read_biologic_peis_v11", lambda *_: None)
     path = tmp_path / "cycling.mpr"
     path.write_bytes(b"BIO-LOGIC MODULAR FILE\x1a")
 
     kind = bds.detect_kind(path)
     assert kind.kind == "unknown"
-    assert "Column ID 206" in kind.reason
+    assert "Column ID 999" in kind.reason
+
+
+def test_an_mpr_with_a_wrong_record_count_is_reported(tmp_path):
+    pytest.importorskip("galvani")
+    source = next((Path(__file__).parent / "fixtures").rglob("peis-measured.mpr")).read_bytes()
+    path = tmp_path / "damaged.mpr"
+    start = source.index((54).to_bytes(4, "little") + bytes([17]))  # 54 records of 17 columns
+    path.write_bytes(source[:start] + (55).to_bytes(4, "little") + source[start + 4 :])
+
+    with pytest.raises(InconsistentSourceError, match="record count"):
+        bds.read_eis(path)
+
+
+def test_hioki_log_is_recognised_by_its_measurement_columns(tmp_path):  # bdc_000050
+    path = tmp_path / "Hk_cell.csv"
+    path.write_text(
+        "Frequency(Hz),R(ohm),X(ohm),V(V),T(deg C),Range(Ohm)\n"
+        "0.01,0.227844,-0.31399,3.44608,20,3.0\n1000,0.0312,0.0021,3.44608,20,0.3\n"
+    )
+
+    assert (bds.detect(path).cycler, bds.detect_kind(path).kind) == ("hioki", "eis")
+    frame = bds.read_eis(path).sort("Frequency_Hz")
+    assert frame["Zre_exp_Ohm"].to_list() == [0.227844, 0.0312]
+    assert frame["Zim_exp_Ohm"].to_list() == [-0.31399, 0.0021]
+    path.write_text("Frequency(Hz),R(ohm),X(ohm)\n0.01,0.2,-0.3\n1,0.1,-0.1\n")
+    assert bds.detect(path).cycler == "generic"
+
+
+def test_mpr_columns_galvani_does_not_know_are_registered(tmp_path, monkeypatch):  # bdc_000394
+    known = {4: ("time/s", "<f8")}
+
+    def read(path):
+        record = np.dtype([known[4], known[182], known[206], known[112]])
+        return types.SimpleNamespace(data=np.array([(1.0, 0.5, 23.5, 0.1)], dtype=record))
+
+    reader = types.SimpleNamespace(MPRfile=read, VMPdata_colID_dtype_map=known)
+    monkeypatch.setitem(sys.modules, "galvani", types.SimpleNamespace(BioLogic=reader))
+    path = tmp_path / "run.mpr"
+    path.write_bytes(b"BIO-LOGIC MODULAR FILE")
+
+    data = read_biologic_mpr(path).data
+
+    assert data.columns == ["time/s", "step time/s", "Temperature/°C", "Energy we/W.h"]
+
+
+def test_mpr_with_charge_steps_only_gets_the_average_current(tmp_path, monkeypatch):  # bdc_000370, bdc_000394
+    record = np.dtype([("Ns", "<u2"), ("time/s", "<f8"), ("dq/mA.h", "<f8"), ("Ewe/V", "<f4")])
+    rows = np.array([(0, 100.0, 0.5, 3.0), (0, 110.0, 0.01, 3.1), (0, 130.0, -0.02, 3.0)], dtype=record)
+    reader = types.SimpleNamespace(MPRfile=lambda path: types.SimpleNamespace(data=rows))
+    monkeypatch.setitem(sys.modules, "galvani", types.SimpleNamespace(BioLogic=reader))
+    path = tmp_path / "run_GCPL_C01.mpr"
+    path.write_bytes(b"BIO-LOGIC MODULAR FILE")
+
+    data, report = bds.read_with_report(path)
+
+    assert data["current_a"].to_list() == pytest.approx([0.0036, 0.0036, -0.0036])
+    (current,) = [item for item in report.provenance if item.column == "current_a"]
+    assert current.source == "<I>/mA" and "time since the previous record" in current.transform
+    rows["dq/mA.h"][0] = 0
+    assert bds.read(path)["current_a"][0] == 0

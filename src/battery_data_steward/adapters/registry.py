@@ -20,6 +20,7 @@ from .digatron import DigatronAdapter
 from .elektro_automatik import ElektroAutomatikAdapter
 from .gamry import GamryAdapter
 from .generic import GenericAdapter
+from .hioki import HiokiAdapter
 from .landt import LandtAdapter
 from .maccor import MaccorAdapter
 from .nebula import NebulaAdapter
@@ -56,6 +57,7 @@ _ADAPTERS: tuple[Adapter, ...] = (
     CadexAdapter(),
     AutolabAdapter(),
     ZahnerAdapter(),
+    HiokiAdapter(),
     GenericAdapter(),
 )
 
@@ -106,6 +108,9 @@ def detect_adapter(path: str | Path) -> DetectionResult:
     path = Path(path)
     sample = sample_text(path)
     if path.suffix.lower() == ".mf4":
+        native = get_adapter("scienlab").sniff(path, sample)
+        if native.confidence:
+            return DetectionResult(native.cycler, native.confidence, sample, path=str(path))
         confidence = 0.98 if sample.startswith("ASAM MDF 4.") else 0.0
         return DetectionResult("generic", confidence, sample, path=str(path))
     candidates = []

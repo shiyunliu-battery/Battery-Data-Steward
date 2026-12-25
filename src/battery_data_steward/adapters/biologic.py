@@ -115,6 +115,10 @@ class BiologicAdapter(GenericAdapter):
                         else "absolute clock parsed as a local ISO timestamp"
                     )
             raw_result.metadata["biologic_elapsed_time_derived_from_absolute"] = True
+        if basis := raw_result.metadata.get("biologic_current_basis"):
+            for item in normalized.provenance:
+                if item.column == "current_a":
+                    item.transform = f"{item.transform}; {basis}"
         _append_datetime_from_acquisition_start(normalized, raw_result.metadata)
         normalized.warnings[:0] = raw_result.warnings
         normalized.warnings.extend(repaired.warnings)

@@ -5,11 +5,19 @@
 - `autolab`: Metrohm Autolab NOVA exports (bdc_000441), both the impedance sweeps and the charge and rest records
   around them. `zahner`: Zahner Thales ASCII impedance lists (bdc_000080); harmonic records after the spectrum are
   left out and their lines reported (`eis-thd-section`).
+- `hioki`: impedance logs of the Hioki BT4560 (bdc_000050), recognised by their measurement columns.
+- `scienlab` reads the `.mf4` recordings of Keysight Energy Storage Discover without a profile (bdc_000078): voltage,
+  current and the chamber temperature. The report lists the channels that are not read. The time column of an MDF 4
+  file is named `Test Time [s]`, so it is no longer mapped to the step time as well. The `mdf` extra accepts `asammdf`
+  from 8.1.2 on, which also runs with numpy 1.26.
 - Gamry impedance `.DTA` files (bdc_000402) and Digatron EIS exports (bdc_000016) are detected by their instrument;
   they were read as generic tables.
 - Arbin ACIM tables use the recorded `Zreal` and `Zimg` instead of rebuilding them from `Zmod` and `Zphz`.
 - BioLogic `.mpr` GEIS files with monitoring rows are read like their `.mpt` text; an `.mpr` layout galvani does not
   know is reported as unsupported.
+- BioLogic `.mpr`: the columns for step time, temperature and working-electrode energy are read (bdc_000394). A file
+  that stores charge steps but no current gets the average current EC-Lab writes as `<I>/mA` in the `.mpt` text
+  (bdc_000370); the provenance says so.
 - Chroma Battery Pro: the signed current is described once in the provenance (it was listed as read and again as signed).
 - ZKETECH: the sign of a discharge test is recorded on `Cur(A)`; its explanation was listed as a column of its own.
 - Clock-divergence events of a source without record numbers name their records by row (`record_index_basis: row`).
