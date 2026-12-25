@@ -108,6 +108,10 @@ class DigatronAdapter(GenericAdapter):
             units = _cells(lines[index + 1]) if index + 1 < len(lines) else []
             if len(units) >= 4 and all(cell.startswith("[") and cell.endswith("]") for cell in units[2:4]):
                 return DetectionResult(self.id, 0.9, "Digatron column and units rows")
+        if any(line.startswith("Measurement ID;") for line in lines) and any(
+            {"SetFreq", "ActFreq", "Zreal1", "Zimg1"} <= set(line.split(";")) for line in lines
+        ):
+            return DetectionResult(self.id, 0.95, "Digatron information block and EIS column row")
         return DetectionResult(self.id, 0.0, "Digatron header with units or information block not found")
 
     def read_raw_with_metadata(self, path: Path, options: dict[str, Any] | None = None) -> AdapterResult:

@@ -17,7 +17,7 @@ from .adapters.zketech import ZketechAdapter
 from .eis import looks_like_eis_columns
 from .exceptions import BatteryDataStewardError
 from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
-from .mdf import mdf4_signature
+from .mdf import ESD_PROGRAM, mdf4_program, mdf4_signature
 from .procedure import detect_procedure
 from .schema import CANONICAL_COLUMNS, canonical_label_for, symbol_label
 
@@ -89,6 +89,14 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
     name = input_path.name.lower()
     if suffix == ".mf4":
         version = mdf4_signature(input_path)
+        if version is not None and mdf4_program(input_path) == ESD_PROGRAM:
+            return DataKindResult(
+                "timeseries",
+                0.95,
+                "Keysight ESD recording with voltage U and current I",
+                str(input_path),
+                {"mdf_version": version},
+            )
         if version is not None:
             return DataKindResult(
                 "unknown",

@@ -85,7 +85,7 @@ class _Units:
 
     def impedance_source(self, *columns: str) -> tuple[str, str]:
         """Return the impedance unit and where it comes from; refuse a declaration the header contradicts."""
-        if any("ohm" in _slug(column) for column in columns):
+        if any("ohm" in _slug(column.replace("\u03a9", "ohm")) for column in columns):
             if self.impedance not in (None, "Ohm"):
                 labelled = ", ".join(repr(column) for column in columns)
                 raise ConversionError(
@@ -293,6 +293,16 @@ def _read_eis(
                 details={"source_label": result.metadata["eis_source_label"]},
             )
         )
+    if thd := result.metadata.get("eis_thd_source_lines"):
+        notes.append(
+            ValidationIssue(
+                "info",
+                "eis-thd-section",
+                f"Source lines {thd[0]} to {thd[1]} hold harmonic distortion records (THD-data), not impedance; "
+                "they are not part of this spectrum.",
+                details={"source_lines": thd},
+            )
+        )
     for key in ("empty_rows_skipped", "repeated_headers_skipped"):
         count = result.metadata.get(key, 0)
         if count:
@@ -335,21 +345,23 @@ def _read_eis(
 def _ec_lab_geis_monitoring_mask(path: Path, raw: pl.DataFrame) -> pl.Series | None:
     """Recognize the native GEIS layout that records electrical samples without a frequency."""
     columns = ("freq/Hz", *_EC_LAB_GEIS_IMPEDANCE, *_EC_LAB_GEIS_MONITORING)
-    if not is_biologic_ascii(path) or not set(columns).issubset(raw.columns):
+    binary = path.suffix.lower() == ".mpr"
+    if not (binary or is_biologic_ascii(path)) or not set(columns).issubset(raw.columns):
         return None
     numeric = raw.select(pl.col(columns).cast(pl.Float64, strict=False))
     frequency = numeric["freq/Hz"]
     zero = frequency == 0
     if not zero.any() or not (frequency > 0).any():
         return None
-    with path.open("rb") as source:
-        if source.readline().strip().lower() != b"ec-lab ascii file":
-            return None
-        if not any(
-            line.strip().lower() == b"galvano electrochemical impedance spectroscopy"
-            for line in (source.readline() for _ in range(6))
-        ):
-            return None
+    if not binary:
+        with path.open("rb") as source:
+            if source.readline().strip().lower() != b"ec-lab ascii file":
+                return None
+            if not any(
+                line.strip().lower() == b"galvano electrochemical impedance spectroscopy"
+                for line in (source.readline() for _ in range(6))
+            ):
+                return None
     valid_frequencies = (frequency.is_finite() & (frequency >= 0)).fill_null(False)
     impedance = pl.col(_EC_LAB_GEIS_IMPEDANCE)
     valid_monitoring = numeric.select(
@@ -642,6 +654,7 @@ def _normalize_eis_frame(
             "Z1",
             "Real_Ohm",
             "Zreal1",  # Digatron EIS export
+            "WE.Z' (\u03a9)",  # Autolab NOVA export
             _ELECTRIC_REAL_COLUMN,
         ),
     )
@@ -667,6 +680,8 @@ def _normalize_eis_frame(
             "Z2",
             "Imag_Ohm",
             "Zimg1",  # Digatron EIS export: Im(Z), positive where the cell is inductive
+            "Zimg",  # Arbin MITS Pro ACIM export: Im(Z), with Zreal beside Zmod and Zphz
+            'WE.-Z" (\u03a9)',  # Autolab NOVA export
             *_ELECTRIC_IMAGINARY_COLUMNS,
         ),
     )
@@ -755,7 +770,7 @@ def looks_like_eis_columns(columns: list[str]) -> bool:
     ) or any("z'" in str(column).lower() and "z''" not in str(column).lower() for column in columns)
     has_imag = any(
         token in slug for slug in slugs for token in ("zim", "zimag", "imz", "imagohm", "impedancei", "xohm")
-    ) or any("z''" in str(column).lower() for column in columns)
+    ) or any("z''" in str(column).lower().replace('"', "''") for column in columns)
     has_magnitude = _slug(_POLAR_IMPEDANCE_OHM) in slugs or any(
         token in slug for slug in slugs for token in ("zmod", "modz", "magnitude")
     )
@@ -1031,7 +1046,7 @@ def _parse_complex(value: Any) -> complex | None:
 
 def _is_negative_imaginary_column(column: str) -> bool:
     text = column.strip().lower()
-    return text.startswith("-") or "-im" in text or "minus" in text
+    return text.startswith(("-", "we.-")) or "-im" in text or "minus" in text
 
 
 def _slug(value: str) -> str:

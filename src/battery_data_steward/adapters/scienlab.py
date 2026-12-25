@@ -1,4 +1,4 @@
-"""Keysight Scienlab delimited measurement reports."""
+"""Keysight Scienlab measurement reports: delimited text, and MDF 4 written by Energy Storage Discover (ESD)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,14 @@ import polars as pl
 
 from ..exceptions import UnsupportedFormatError
 from ..io import read_table_with_metadata
+from ..mdf import ESD_PROGRAM
 from ..profiles import profile_column_map
 from ..reports import DetectionResult
 from .base import AdapterResult
 from .generic import GenericAdapter
 
 _REQUIRED = {"time", "teststep", "u[v]", "i[a]"}
+_MDF_CHANNELS = {"voltage_v": "U", "current_a": "I", "ambient_temperature_deg_c": "ClimaTemp"}
 _ACCUMULATORS = {"qpos[as]", "qneg[as]", "epos[j]", "eneg[j]"}
 
 
@@ -27,22 +29,34 @@ def _report_header(columns: dict[str, str]) -> bool:
     return columns.keys() >= _REQUIRED and bool(_ACCUMULATORS & columns.keys())
 
 
+def _clock_only(rows: list[dict[str, Any]]) -> list[str]:
+    if not rows:
+        return []
+    return [
+        f"Preserved {len(rows)} Scienlab timestamp-only record(s) in source context. "
+        "The source row has no measurement or programme value."
+    ]
+
+
 class ScienlabAdapter(GenericAdapter):
     id = "scienlab"
     display_name = "Keysight Scienlab"
     support_tier = "fixture-backed"
     evidence_tier = "public-fixture-backed"
-    extensions = (".csv", ".txt", ".tsv")
+    extensions = (".csv", ".txt", ".tsv", ".mf4")
     raw_current_sign = "charge-positive"
     column_aliases = {
         "voltage_v": ("U[V]", "U [V]"),
         "current_a": ("I[A]", "I [A]"),
         "power_w": ("P[W]", "P [W]"),
-        "ambient_temperature_deg_c": ("T_Clima[°C]", "T_Clima [°C]"),
+        "ambient_temperature_deg_c": ("T_Clima[°C]", "T_Clima [°C]", "Ambient Temperature [°C]"),
     }
 
     def sniff(self, path: Path, sample: str) -> DetectionResult:
-        if path.suffix.lower() in self.extensions:
+        if path.suffix.lower() == ".mf4":
+            if sample.startswith("ASAM MDF 4.") and sample.endswith(f" {ESD_PROGRAM}"):
+                return DetectionResult(self.id, 0.98, sample)
+        elif path.suffix.lower() in self.extensions:
             for line in sample.splitlines()[:30]:
                 columns = {_header_key(value): value for value in re.split(r"[;\t,]", line)}
                 if _report_header(columns):
@@ -52,6 +66,8 @@ class ScienlabAdapter(GenericAdapter):
         return DetectionResult(self.id, 0.0, "Scienlab report header not found")
 
     def read_raw_with_metadata(self, path: Path, options: dict[str, Any] | None = None) -> AdapterResult:
+        if path.suffix.lower() == ".mf4":
+            return self._read_mdf(path, options or {})
         table = read_table_with_metadata(path, options=options)
         columns = {_header_key(name): name for name in table.data.columns}
         if not _report_header(columns):
@@ -89,13 +105,18 @@ class ScienlabAdapter(GenericAdapter):
             "source_file": path.name,
             "wall_time_timezone": "not declared by the report",
         }
-        warnings = []
-        if clock_only:
-            warnings.append(
-                f"Preserved {len(clock_only)} Scienlab timestamp-only record(s) in source context. "
-                "The source row has no measurement or programme value."
-            )
-        return AdapterResult(table.data.filter(~is_event), warnings=warnings, metadata=metadata)
+        return AdapterResult(
+            table.data.filter(~is_event), warnings=_clock_only(clock_only), metadata=metadata
+        )
+
+    def _read_mdf(self, path: Path, options: dict[str, Any]) -> AdapterResult:
+        channels = options.get("mdf_channels") or _MDF_CHANNELS
+        table = read_table_with_metadata(path, options={**options, "mdf_channels": channels})
+        # The tester flags both signals as invalid in a record that holds only a time.
+        empty = pl.col("Voltage [V]").is_null() & pl.col("Current [A]").is_null()
+        rows = [{"time_s": time} for time in table.data.filter(empty)["Test Time [s]"].to_list()]
+        table.metadata["source_context"]["clock_only_rows"] = rows
+        return AdapterResult(table.data.filter(~empty), warnings=_clock_only(rows), metadata=table.metadata)
 
     def normalize(
         self,
@@ -108,8 +129,8 @@ class ScienlabAdapter(GenericAdapter):
         repair_policy: str = "warn",
     ) -> AdapterResult:
         mapping = profile_column_map(profile or {})
-        clock = next(name for name in raw.columns if _header_key(name) == "time")
-        if not mapping.get("date_time") and clock not in mapping.get("test_time_s", ()):
+        clock = next((name for name in raw.columns if _header_key(name) == "time"), None)
+        if clock and not mapping.get("date_time") and clock not in mapping.get("test_time_s", ()):
             mapping["date_time"] = [clock]
         return super().normalize(
             raw,

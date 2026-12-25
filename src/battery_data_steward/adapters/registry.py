@@ -9,6 +9,7 @@ from ..exceptions import AmbiguousDetectionError, DetectionError, UnsupportedFor
 from ..io import sample_text
 from ..reports import DetectionResult
 from .arbin import ArbinAdapter
+from .autolab import AutolabAdapter
 from .base import Adapter
 from .basytec import BasytecAdapter
 from .biologic import BiologicAdapter
@@ -19,6 +20,7 @@ from .digatron import DigatronAdapter
 from .elektro_automatik import ElektroAutomatikAdapter
 from .gamry import GamryAdapter
 from .generic import GenericAdapter
+from .hioki import HiokiAdapter
 from .landt import LandtAdapter
 from .maccor import MaccorAdapter
 from .nebula import NebulaAdapter
@@ -28,6 +30,7 @@ from .pec import PecAdapter
 from .repower import RepowerAdapter
 from .scienlab import ScienlabAdapter
 from .solartron import SolartronAdapter
+from .zahner import ZahnerAdapter
 from .zketech import ZketechAdapter
 
 logger = logging.getLogger(__name__)
@@ -52,6 +55,9 @@ _ADAPTERS: tuple[Adapter, ...] = (
     SolartronAdapter(),
     ElektroAutomatikAdapter(),
     CadexAdapter(),
+    AutolabAdapter(),
+    ZahnerAdapter(),
+    HiokiAdapter(),
     GenericAdapter(),
 )
 
@@ -102,6 +108,9 @@ def detect_adapter(path: str | Path) -> DetectionResult:
     path = Path(path)
     sample = sample_text(path)
     if path.suffix.lower() == ".mf4":
+        native = get_adapter("scienlab").sniff(path, sample)
+        if native.confidence:
+            return DetectionResult(native.cycler, native.confidence, sample, path=str(path))
         confidence = 0.98 if sample.startswith("ASAM MDF 4.") else 0.0
         return DetectionResult("generic", confidence, sample, path=str(path))
     candidates = []

@@ -10,6 +10,13 @@ import polars as pl
 
 from .exceptions import UnsupportedFeatureError, UnsupportedFormatError
 
+ESD_PROGRAM = "ESD"  # program identifier of Keysight Energy Storage Discover
+_ROLES = (
+    ("voltage_v", "V", "Voltage [V]"),
+    ("current_a", "A", "Current [A]"),
+    ("ambient_temperature_deg_c", "°C", "Ambient Temperature [°C]"),
+)
+
 
 def mdf4_signature(path: Path) -> str | None:
     """Read the MDF identification block without opening the measurement groups."""
@@ -18,6 +25,12 @@ def mdf4_signature(path: Path) -> str | None:
     if header[:8] == b"MDF     " and header[8:10] == b"4.":
         return header[8:16].decode("ascii", errors="replace").strip()
     return None
+
+
+def mdf4_program(path: Path) -> str:
+    """The program that wrote the file, from the same identification block."""
+    with path.open("rb") as source:
+        return source.read(24)[16:24].decode("ascii", errors="replace").strip(" \0")
 
 
 def _channel_address(mdf: Any, role: str, selector: Any) -> tuple[str, int, int]:
@@ -60,8 +73,13 @@ def read_mdf4(path: Path, selectors: Any) -> tuple[pl.DataFrame, dict[str, Any]]
     values = {}
     time = None
     with reader.MDF(path) as mdf:
-        for role, unit, column in (("voltage_v", "V", "Voltage [V]"), ("current_a", "A", "Current [A]")):
-            name, group, index = _channel_address(mdf, role, selectors[role])
+        for role, unit, column in _ROLES:
+            selector = selectors.get(role)
+            if role == "ambient_temperature_deg_c" and (
+                selector is None or (isinstance(selector, str) and not mdf.whereis(selector))
+            ):
+                continue  # optional: a chamber sensor is not always recorded
+            name, group, index = _channel_address(mdf, role, selector)
             signal = mdf.get(name, group=group, index=index, raw=False, ignore_invalidation_bits=True)
             if signal.unit.strip() != unit:
                 raise UnsupportedFormatError(
@@ -97,12 +115,19 @@ def read_mdf4(path: Path, selectors: Any) -> tuple[pl.DataFrame, dict[str, Any]]
                 values[f"MDF {role} invalid"] = mask
                 measured = measured.set(mask, None)
             values[column] = measured
-        frame = pl.DataFrame({"Time [s]": time, **values})
+        frame = pl.DataFrame({"Test Time [s]": time, **values})
         context = {
             "source_file": path.name,
             "mdf_version": mdf.version,
             "start_time": mdf.header.start_time.isoformat(),
+            "program": mdf4_program(path),
             "channels": source_channels,
+            "channels_not_read": sorted(
+                name
+                for name, addresses in mdf.channels_db.items()
+                if not {(c["group"], c["index"]) for c in source_channels.values()} & set(addresses)
+                and any(mdf.masters_db.get(group) != index for group, index in addresses)
+            ),
             "clock": "Native time master in seconds relative to the MDF header start time.",
         }
     return frame, {

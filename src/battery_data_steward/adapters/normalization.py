@@ -1160,7 +1160,12 @@ def _apply_raw_current_sign(
         description = f"flipped from {raw_current_sign} to {current_sign}"
         if source == "profile.raw_current_sign":
             description = f"current sign {description} using the profile declaration"
-        state.provenance.append(ColumnProvenance("current_a", source, transform=description))
+        read = next((item for item in state.provenance if item.column == "current_a"), None)
+        if read is not None and not source.startswith(("profile.", "adapter ")):
+            # The evidence is a sentence, not a column: it belongs to the column the current was read from.
+            read.transform = "; ".join(filter(None, [read.transform, f"{description} ({source})"]))
+        else:
+            state.provenance.append(ColumnProvenance("current_a", source, transform=description))
     elif source == "profile.raw_current_sign":
         state.provenance.append(
             ColumnProvenance(

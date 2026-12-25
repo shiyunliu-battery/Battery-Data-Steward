@@ -34,8 +34,10 @@ class GamryAdapter(GenericAdapter):
 
     def sniff(self, path: Path, sample: str) -> DetectionResult:
         tag = gamry_curve_tag(sample) if path.suffix.lower() == ".dta" else None
+        if tag is None and path.suffix.lower() == ".dta" and sample.startswith("EXPLAIN\nTAG\t"):
+            return DetectionResult(self.id, 0.98, "Gamry Framework impedance (ZCURVE) experiment tag")
         if tag is None:
-            return DetectionResult(self.id, 0.0, "no Gamry Framework curve tag")
+            return DetectionResult(self.id, 0.0, "no Gamry Framework experiment tag")
         return DetectionResult(self.id, 0.98, f"Gamry Framework {tag} experiment tag")
 
     def read_raw_with_metadata(self, path: Path, options: dict[str, Any] | None = None) -> AdapterResult:

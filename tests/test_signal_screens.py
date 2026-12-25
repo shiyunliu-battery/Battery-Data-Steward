@@ -77,6 +77,15 @@ def test_suspension_is_found_once_and_minute_rounding_is_not():
     assert not event["possible_dst_shift"]
 
 
+def test_events_without_record_numbers_name_the_row():
+    event = clock_divergence(_frame(pause_after=199).drop("record_index"))["events"][0]
+    assert event["record_index_basis"] == "row"
+    assert (event["record_index_before"], event["record_index_after"]) == (
+        event["row_before"],
+        event["row_after"],
+    )
+
+
 def test_no_suspension_means_no_event():
     result = clock_divergence(_frame())
     assert result["status"] == "no-divergence" and result["events"] == []

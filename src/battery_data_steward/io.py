@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import re
-import struct
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
@@ -17,12 +16,11 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
-import numpy as np
 import pandas as pd
 import polars as pl
 
 from .exceptions import InconsistentSourceError, UnsupportedFeatureError, UnsupportedFormatError
-from .mdf import mdf4_signature, read_mdf4
+from .mdf import mdf4_program, mdf4_signature, read_mdf4
 
 DEFAULT_ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "gb18030", "latin-1")
 logger = logging.getLogger(__name__)
@@ -61,7 +59,10 @@ def read_text(path: str | Path, encodings: tuple[str, ...] = DEFAULT_ENCODINGS) 
 def sample_text(path: str | Path, limit: int = 65536) -> str:
     path = Path(path)
     if path.suffix.lower() == ".mf4":
-        return f"ASAM MDF {mdf4_signature(path) or 'unrecognized'}"[:limit]
+        version = mdf4_signature(path)
+        return (
+            f"ASAM MDF {version} {mdf4_program(path)}".strip()[:limit] if version else "ASAM MDF unrecognized"
+        )
     if path.suffix.lower() == ".xlsx":
         try:
             return sample_xlsx(path, limit=limit)
@@ -101,7 +102,8 @@ def sample_text(path: str | Path, limit: int = 65536) -> str:
             return text[:limit]
         try:
             result = _read_gamry_zcurve(path, text.splitlines(), encoding)
-            return ("\t".join(str(col) for col in result.data.columns) + "\n")[:limit]
+            header = text.splitlines()[:2]  # EXPLAIN and the experiment TAG
+            return "\n".join([*header, "\t".join(str(col) for col in result.data.columns), ""])[:limit]
         except UnsupportedFormatError:
             return text[:limit]
     text, _encoding = read_text(path)
@@ -225,11 +227,13 @@ def read_table_with_metadata(
     terminal_field = header_line.endswith(delimiter)
     bitrode_footer = _bitrode_csv_footer(lines, header_idx, delimiter, header_line)
     end = bitrode_footer["source_line"] - 1 if bitrode_footer else len(lines)
+    if eis_layout is not None:  # Zahner NFRA lists append harmonic distortion records to the spectrum
+        end = next((i for i in range(header_idx, end) if lines[i].strip() == "THD-data:"), end)
     table_text = "\n".join(lines[header_idx:end])
     separator = delimiter
     if eis_layout is not None and delimiter == " ":
         separator = "\t"
-        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:])
+        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:end])
     source = StringIO(table_text)
     metadata = {
         "source_format": suffix.lstrip(".") or "text",
@@ -242,6 +246,8 @@ def read_table_with_metadata(
         line.strip().lower() == "smooth samples:" for line in lines[:header_idx]
     ):
         metadata["eis_source_label"] = "Smooth samples"
+    if eis_layout is not None and end < len(lines):
+        metadata["eis_thd_source_lines"] = [end + 1, len(lines)]
     if bitrode_footer:
         metadata["source_context"] = {"bitrode_footer": bitrode_footer}
     try:
@@ -649,6 +655,15 @@ def _pandas_to_polars(df: pd.DataFrame) -> pl.DataFrame:
     return pl.DataFrame(series_list)
 
 
+# Columns galvani 0.5.0 does not know. Checked in bdc_000394: the recorded energy equals the integral of Ewe over the
+# charge, the temperature stays between 16 and 38 °C, and the step time follows the clock from the second step on.
+_MPR_COLUMNS = {
+    112: ("Energy we/W.h", "<f8"),
+    182: ("step time/s", "<f8"),
+    206: ("Temperature/°C", "<f4"),
+}
+
+
 def read_biologic_mpr(path: str | Path) -> TableReadResult:
     """Read a BioLogic EC-Lab binary .mpr file through the optional galvani backend."""
     path = Path(path)
@@ -661,26 +676,40 @@ def read_biologic_mpr(path: str | Path) -> TableReadResult:
         ) from exc
 
     bio_logic = galvani.BioLogic
+    for column_id, column in _MPR_COLUMNS.items():
+        getattr(bio_logic, "VMPdata_colID_dtype_map", {}).setdefault(column_id, column)
     try:
         mpr = bio_logic.MPRfile(str(path))
-    except NotImplementedError:
-        peis = _read_biologic_peis_v11(path, bio_logic)
-        if peis is None:
-            raise
-        return peis
+    except NotImplementedError as exc:
+        raise UnsupportedFormatError(
+            f"{path.name}: galvani cannot read this .mpr layout ({exc}); export .mpt text from EC-Lab."
+        ) from exc
+    except (AssertionError, ValueError) as exc:
+        raise InconsistentSourceError(
+            f"{path.name}: the .mpr record count does not match the length of its data module."
+        ) from exc
     raw_data = getattr(mpr, "data", None)
     if raw_data is None:
         raise UnsupportedFormatError(f"BioLogic .mpr file {path} did not expose a data table.")
+    if len(raw_data) == 0:
+        raise UnsupportedFormatError(f"{path.name}: the BioLogic .mpr contains no recorded measurements.")
 
     df = pd.DataFrame(raw_data)
     df.columns = [_decode_mpr_column_name(column) for column in df.columns]
     data = _pandas_to_polars(df)
+    derived = {"dq/mA.h", "time/s"} <= set(data.columns) and not {"I/mA", "<I>/mA"} & set(data.columns)
+    if derived:
+        data = data.with_columns(_mpr_average_current())
     metadata: dict[str, Any] = {
         "source_format": "mpr",
         "backend": "galvani",
         "raw_rows": data.height,
         "raw_columns": list(data.columns),
     }
+    if derived:
+        metadata["biologic_current_basis"] = (
+            "dq/mA.h over the time since the previous record, as EC-Lab exports <I>"
+        )
     loop_index = getattr(mpr, "loop_index", None)
     if loop_index is not None:
         metadata["biologic_mpr_loop_count"] = len(loop_index)
@@ -695,61 +724,13 @@ def read_biologic_mpr(path: str | Path) -> TableReadResult:
     return TableReadResult(data, metadata)
 
 
-# Column order verified in the native PEIS exports documented in the BDC audit.
-_PEIS_V11_COLUMN_IDS = (32, 37, 38, 36, 35, 4, 6, 8, 169, 172, 24, 39, 33, 34, 131, 206, 368)
-_PEIS_V11_HEADER_SIZE = 1007
+def _mpr_average_current() -> pl.Expr:
+    """The <I>/mA column EC-Lab writes for an .mpr that stores only charge steps; equal in 9 file pairs of bdc_000370.
 
-
-def _read_biologic_peis_v11(path: Path, bio_logic: Any) -> TableReadResult | None:
-    """Decode the verified PEIS layout with temperature and working-electrode energy."""
-    with path.open("rb") as source:
-        if source.read(len(bio_logic.MPR_MAGIC)) != bio_logic.MPR_MAGIC:
-            return None
-        modules = {
-            module["shortname"].strip(): module
-            for module in bio_logic.read_VMP_modules(source, read_module_data=False)
-        }
-        settings = modules.get(b"VMP Set")
-        module = modules.get(b"VMP data")
-        if settings is None or module is None or module.get("unknown2") != 11:
-            return None
-        source.seek(settings["offset"])
-        if source.read(1) != b"\x1d":  # BioLogic technique ID for PEIS
-            return None
-
-        source.seek(module["offset"])
-        header = source.read(min(module["length"], _PEIS_V11_HEADER_SIZE))
-        if len(header) != _PEIS_V11_HEADER_SIZE:
-            return None
-        rows, column_count = struct.unpack_from("<IB", header)
-        if column_count != len(_PEIS_V11_COLUMN_IDS):
-            return None
-        if struct.unpack_from(f">{column_count}H", header, 5) != _PEIS_V11_COLUMN_IDS:
-            return None
-
-        base_dtype, _ = bio_logic.VMPdata_dtype_from_colIDs(_PEIS_V11_COLUMN_IDS[:-2])
-        dtype = np.dtype([*base_dtype.descr, ("Temperature/°C", "<f4"), ("Energy we/W.h", "<f8")])
-        measurement_bytes = rows * dtype.itemsize
-        if module["length"] != len(header) + measurement_bytes:
-            raise InconsistentSourceError(
-                "BioLogic PEIS .mpr record count does not match its data module length."
-            )
-        if rows == 0:
-            raise UnsupportedFormatError("BioLogic PEIS .mpr contains no recorded measurements.")
-        raw = pd.DataFrame(np.frombuffer(source.read(measurement_bytes), dtype=dtype, count=rows))
-
-    data = _pandas_to_polars(raw)
-    return TableReadResult(
-        data,
-        {
-            "source_format": "mpr",
-            "backend": "galvani",
-            "raw_rows": rows,
-            "raw_columns": data.columns,
-            "biologic_mpr_version": 11,
-            "biologic_mpr_techniques": "PEIS",
-        },
-    )
+    The charge step of the first record can start before the file, so that record takes the current of the next one."""
+    average = pl.col("dq/mA.h").cast(pl.Float64) * 3600 / pl.col("time/s").diff()
+    first = pl.when(pl.col("dq/mA.h") == 0).then(0.0).otherwise(average.shift(-1))
+    return pl.when(pl.int_range(pl.len()) == 0).then(first).otherwise(average).alias("<I>/mA")
 
 
 def _decode_mpr_column_name(column: Any) -> str:
