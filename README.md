@@ -2,7 +2,7 @@
 
 **Inspect. Validate. Trace. Reuse.**
 
-[![Version 0.7.13](https://img.shields.io/badge/version-0.7.13-blue.svg)](CHANGELOG.md)
+[![Version 0.7.16](https://img.shields.io/badge/version-0.7.16-blue.svg)](CHANGELOG.md)
 [![Python >=3.11](https://img.shields.io/badge/Python-%3E%3D3.11-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -62,8 +62,20 @@ eis = bds.read_eis("impedance.csv")
 
 Adapters cover NEWARE, Arbin, Maccor, BioLogic, Gamry, Repower, PEC, Novonix,
 BaSyTec, Keysight Scienlab, Digatron, LANDT, Nebula, ZKETECH, Bitrode, Chroma,
-Solartron and Elektro-Automatik exports. Generic readers handle CSV, Excel,
-MATLAB and Parquet tables with recognisable time, voltage and current columns.
+Solartron, Elektro-Automatik, Metrohm Autolab, Zahner and Hioki exports.
+Generic readers handle CSV, Excel, MATLAB and Parquet tables with
+recognisable time, voltage and current columns.
+
+BDS 0.7.16 reads Autolab NOVA sweeps and charge or rest records, Zahner Thales
+impedance lists and Hioki BT4560 logs with the supported column layout. It
+recognises Gamry and Digatron EIS exports and uses the recorded real and
+imaginary impedance in Arbin ACIM tables.
+
+With the `mdf` extra, Keysight Energy Storage Discover `.mf4` files need no
+profile for voltage, current and available chamber temperature. The `mpr` extra
+adds support for BioLogic GEIS monitoring rows, step time, temperature and
+working-electrode energy.
+
 See [supported formats](docs/supported-formats.md) for what each adapter reads.
 
 ## Scope
