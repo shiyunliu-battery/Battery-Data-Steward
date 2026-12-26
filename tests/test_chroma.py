@@ -48,3 +48,25 @@ def test_the_signed_current_is_described_once():
     (current,) = [item for item in report.provenance if item.column == "current_a"]
     assert current.source == "Current(A)"
     assert current.transform == "magnitude signed by the direction in Step Mode or Power(W)"
+
+
+def test_each_step_keeps_its_label_its_loop_and_why_it_ended():
+    data, report = bds.read_with_report(EXCERPT)
+
+    last = data.group_by("step_index", maintain_order=True).last()
+    assert last["step_label"].to_list()[:4] == ["REST", "CC Discharge", "REST", "CC-CV Charge"]
+    assert last["step_end"].to_list()[:4] == ["time", "voltage", "time", "current"]
+    assert last["step_end"][4] is None  # the excerpt stops inside this step
+    assert data["step_end"].drop_nulls().len() == 4
+    assert set(data["loop_index"]) == {1}
+    assert {item.column: item.source for item in report.provenance}["step_end"] == "Status"
+
+
+def test_the_step_facts_survive_an_export(tmp_path):
+    data = bds.read(EXCERPT)
+    for target in ("bds", "bdf"):
+        out = tmp_path / f"{target}.parquet"
+        bds.convert(EXCERPT, out, format="parquet", target=target)
+        again = bds.read(out)
+        for column in ("loop_index", "step_label", "step_end"):
+            assert again[column].to_list() == data[column].to_list()

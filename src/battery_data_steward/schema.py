@@ -245,6 +245,16 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
             "Ns",
         ),
     ),
+    # What the tester says about a step. Only its adapter fills these: vendors use the same headers differently.
+    ColumnSpec("loop_index", "loop_index", "1", description="The tester's own loop counter; it can restart."),
+    ColumnSpec("step_label", "step_label", "", description="The step type as the tester names it."),
+    ColumnSpec(
+        "step_end",
+        "step_end",
+        "",
+        description="Why the step ended, on its last record: time, voltage, current, capacity, function, "
+        "aborted or error.",
+    ),
     ColumnSpec(
         "record_index",
         "record_index",
@@ -491,7 +501,11 @@ CANONICAL_COLUMNS: tuple[ColumnSpec, ...] = (
 )
 
 REQUIRED_COLUMNS = tuple(c.label for c in CANONICAL_COLUMNS if c.required)
-OPTIONAL_COLUMNS = tuple(c.label for c in CANONICAL_COLUMNS if not c.required)
+# Few testers record these: a file without them is not incomplete.
+_TESTER_STEP_FACTS = {"loop_index", "step_label", "step_end"}
+OPTIONAL_COLUMNS = tuple(
+    c.label for c in CANONICAL_COLUMNS if not c.required and c.label not in _TESTER_STEP_FACTS
+)
 ALL_COLUMNS = tuple(c.label for c in CANONICAL_COLUMNS)
 LABEL_TO_SPEC = {c.label: c for c in CANONICAL_COLUMNS}
 MACHINE_TO_LABEL = {c.machine_name: c.label for c in CANONICAL_COLUMNS}

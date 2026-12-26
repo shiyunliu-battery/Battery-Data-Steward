@@ -10,6 +10,9 @@ cycle.
 | --- | --- | --- |
 | `cycle_index` | `Cycle Count` | Source cycle identifier or count when available. |
 | `step_index` | `Step Index` | Source step identifier/count from the procedure when available. |
+| `loop_index` | `loop_index` | The tester's own loop counter. It can restart, so it is not a cycle count. Chroma only. |
+| `step_label` | `step_label` | The step type as the tester names it. Chroma only. |
+| `step_end` | `step_end` | Why the step ended, on its last record: `time`, `voltage`, `current`, `capacity`, `function`, `aborted` or `error`. Chroma only. |
 | `record_index` | `Record Index` | Source record/data-point index, or generated row order. |
 | `step_time_s` | `Step Time (s)` | Elapsed time within the active step. |
 | `test_time_s` | `Test Time (s)` | Elapsed time from the start of the full test. |

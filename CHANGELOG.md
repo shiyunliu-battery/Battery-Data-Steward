@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.17 - 2026-12-26
+
+- `chroma`: read the loop counter (`loop_index`), the step type as the tester names it (`step_label`) and why each
+  step ended (`step_end`), from `Loop`, `Step Mode` and `Status`.
+
 ## 0.7.16 - 2026-12-25
 
 - `autolab`: Metrohm Autolab NOVA exports (bdc_000441), both the impedance sweeps and the charge and rest records
