@@ -29,7 +29,16 @@ jobs:
       - name: Type check
         run: python -m mypy src
       - name: Dependency audit
-        run: python -m pip_audit .
+        # Temporary exception for Pillow ImageMath integer division (GHSA-rr9w-vmjp-9cg9).
+        # ReportLab pulls in Pillow. BDS does not use ImageMath. Remove on a fixed release.
+        shell: bash
+        run: |
+          args=()
+          if [[ "$(date -u +%F)" < "2027-01-25" ]]; then
+            echo "::notice::Temporary Pillow CVE-2026-137940 exception expires 2027-01-25 UTC"
+            args+=(--ignore-vuln CVE-2026-137940)
+          fi
+          python -m pip_audit "${args[@]}" .
       - name: Run tests
         run: python -m pytest --cov=battery_data_steward --cov-report=term-missing
       - name: Build package
