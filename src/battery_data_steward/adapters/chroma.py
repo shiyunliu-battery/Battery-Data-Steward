@@ -3,7 +3,8 @@
 Three ``key : value`` lines (Recipe Name, Lot No., Serial No.) and a blank line precede the column row. ``Current(A)``
 is a magnitude; ``Power(W)`` is signed, positive in charge. ``Capacity(Ah)`` and ``Energy(KWh)`` are magnitudes that
 restart at each step. ``Test Time`` is the wall clock and ``Test Time(ms)`` the elapsed test time, which does not
-advance during pauses. Checked against the 17020 exports and their data dictionary in Battery Data Commons
+advance during pauses. ``Step`` counts every step run and ``Loop`` the repetitions; ``Status`` states on the last
+record of a step why it ended. Checked against the 17020 exports and their data dictionary in Battery Data Commons
 (bdc_000441).
 """
 
@@ -27,6 +28,20 @@ _COUNTERS = {
     "Energy(KWh)": ("charge_energy_wh", "discharge_energy_wh", 1000.0),
 }
 _POWER_NOISE_W = 1e-3
+# Status codes that end a step, by their beginning. "Func" is a condition of the recipe the file does not name.
+_STEP_ENDS = {
+    "StepFinishByCut_Time": "time",
+    "StepFinishByCut_V": "voltage",
+    "StepFinishByCut_I": "current",
+    "StepFinishByCut_Q": "capacity",
+    "StepFinishByCut_Func": "function",
+    "Program_Abort": "aborted",
+    "Error_": "error",
+}
+
+
+def _step_end(status: str | None) -> str | None:
+    return next((end for code, end in _STEP_ENDS.items() if (status or "").startswith(code)), None)
 
 
 def _directions(raw: pl.DataFrame) -> tuple[list[str | None], int]:
@@ -77,6 +92,8 @@ class ChromaAdapter(GenericAdapter):
         "power_w": ("Power(W)",),
         "cycle_index": ("Cycle",),
         "step_index": ("Step",),
+        "loop_index": ("Loop",),
+        "step_label": ("Step Mode",),
     }
 
     def sniff(self, path: Path, sample: str) -> DetectionResult:
@@ -143,6 +160,12 @@ class ChromaAdapter(GenericAdapter):
                         transform=f"step counter in {direction} records (step-reset accumulator)",
                     )
                 )
+        if "Status" in raw.columns:
+            ends = [_step_end(status) for status in raw["Status"].cast(pl.Utf8).to_list()]
+            result.data = result.data.with_columns(pl.Series("step_end", ends, dtype=pl.Utf8))
+            result.provenance.append(
+                ColumnProvenance("step_end", "Status", transform="end reason named from the status code")
+            )
         if counters:
             result.metadata["accumulator_reset_scope"] = "step"
             result.metadata["mapped_columns"] = sorted(

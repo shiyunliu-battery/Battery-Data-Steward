@@ -2,7 +2,7 @@
 
 **Inspect. Validate. Trace. Reuse.**
 
-[![Version 0.7.16](https://img.shields.io/badge/version-0.7.16-blue.svg)](CHANGELOG.md)
+[![Version 0.7.17](https://img.shields.io/badge/version-0.7.17-blue.svg)](CHANGELOG.md)
 [![Python >=3.11](https://img.shields.io/badge/Python-%3E%3D3.11-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -65,6 +65,9 @@ BaSyTec, Keysight Scienlab, Digatron, LANDT, Nebula, ZKETECH, Bitrode, Chroma,
 Solartron, Elektro-Automatik, Metrohm Autolab, Zahner and Hioki exports.
 Generic readers handle CSV, Excel, MATLAB and Parquet tables with
 recognisable time, voltage and current columns.
+
+BDS 0.7.17 preserves Chroma loop counters, step labels and step end reasons.
+See [step and cycle semantics](docs/step-cycle-semantics.md).
 
 BDS 0.7.16 reads Autolab NOVA sweeps and charge or rest records, Zahner Thales
 impedance lists and Hioki BT4560 logs with the supported column layout. It
