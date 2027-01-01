@@ -670,6 +670,7 @@ than parsing free-text messages.
 | --- | --- | --- |
 | `ok` | `converted` | A time-series or EIS file was converted. |
 | `unsupported` | `skipped` | The file was identified as unsupported or non-raw helper content. |
+| `skipped` | `skipped` | A Zahner `.ism` spectrum whose points were converted from the ASCII list beside it. |
 | `error` | `error` | Conversion was attempted and failed. |
 
 Common fields include:
