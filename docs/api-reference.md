@@ -304,6 +304,15 @@ written as JSONL.
 Archives are expanded into temporary storage. Supported archive suffixes are
 `.zip`, `.tar`, `.tar.gz`, and `.tgz`.
 
+Every member is extracted to a file of its own. Where two members lead to the same
+path, such as `a:b.csv` and `a?b.csv` (both `a_b.csv`), or `x/c.csv` and the `c.csv`
+in `x.zip` beside it, the later one keeps its file name and goes to a numbered folder
+(`~2/a_b.csv`). `archive_member` in the record of each input gives the original name.
+
+If an archive holds the same member twice, only the later entry is converted, and it
+gives one record. This is what unpacking a tar file does, and it holds for zip files
+as well. `c.csv` and `./c.csv` are the same member.
+
 An output is named after the stem of its input: `cell1.mpt` gives `cell1.bds.csv`.
 If an earlier input of the same batch has already written a file of that name, the
 output keeps the extension of its input as well:
