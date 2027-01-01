@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.19 - 2027-01-01
 
 - `batch_convert()` and `bds batch`: **lost results fixed.** Inputs with the same stem in one folder, such as `cell1.mpr`
   and `cell1.mpt` or Maccor `cell1.001` and `cell1.002`, were written to the same output, and only the last one was left.
