@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.18 - 2027-01-01
+
+- BioLogic: a text export with the absolute clock in `time/s` (BT-Lab, bdc_000100) lists its own headers in the report
+  (`raw_columns`, `mapped_columns`). They named `Absolute Time` and `test_time_s` instead, two columns the file does not
+  have, so the source of the time was missing from the list. The values read are unchanged.
+
 ## 0.7.17 - 2026-12-26
 
 - `chroma`: read the loop counter (`loop_index`), the step type as the tester names it (`step_label`) and why each

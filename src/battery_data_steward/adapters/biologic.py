@@ -87,6 +87,7 @@ class BiologicAdapter(GenericAdapter):
     ) -> AdapterResult:
         raw_result = self.read_raw_with_metadata(path, options=options)
         raw = raw_result.data
+        source_columns = list(raw.columns)
         clock_source = None
         if is_biologic_ascii(path):
             if raw_result.metadata.get("delimiter") == "\t" and not (profile or {}).get("decimal_separator"):
@@ -114,6 +115,8 @@ class BiologicAdapter(GenericAdapter):
                         if item.column == "test_time_s"
                         else "absolute clock parsed as a local ISO timestamp"
                     )
+            mapped = set(normalized.metadata.get("mapped_columns", [])) - {"Absolute Time", "test_time_s"}
+            normalized.metadata["mapped_columns"] = sorted(mapped | {clock_source})
             raw_result.metadata["biologic_elapsed_time_derived_from_absolute"] = True
         if basis := raw_result.metadata.get("biologic_current_basis"):
             for item in normalized.provenance:
@@ -124,6 +127,8 @@ class BiologicAdapter(GenericAdapter):
         normalized.warnings.extend(repaired.warnings)
         normalized.metadata.update(raw_result.metadata)
         normalized.metadata.update(self.extract_metadata(raw))
+        # the headers of the file, not the two columns an absolute clock was split into
+        normalized.metadata["raw_columns"] = source_columns
         normalized.metadata.update(repaired.metadata)
         normalized.metadata.update(
             {
