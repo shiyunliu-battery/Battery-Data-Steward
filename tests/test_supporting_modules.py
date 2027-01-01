@@ -4,11 +4,13 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
 import polars as pl
 import pytest
+from openpyxl import Workbook
 
 import bds
 from battery_data_steward import FileIOError, UnsupportedFeatureError, UnsupportedFormatError
@@ -166,6 +168,132 @@ def test_batch_convert_writes_manifest_and_continues(tmp_path):
     assert any(record["status"] == "error" for record in records)
     assert manifest.exists()
     assert (output_dir / "ok.bds.csv").exists()
+
+
+def _raw_csv(voltage):
+    return f"Test Time (s),Voltage (V),Current (A)\n0,{voltage},0.1\n1,{voltage},0.1\n"
+
+
+def _batch_voltages(records):
+    """The voltage in the output file each record names, by input file name."""
+    return {
+        Path(record["input_path"]).name: pl.read_csv(record["output_path"])["Voltage (V)"][0]
+        for record in records
+    }
+
+
+def test_batch_convert_keeps_inputs_with_the_same_stem_apart(tmp_path):
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+    input_dir.mkdir()
+    (input_dir / "cell1.csv").write_text(_raw_csv(3.1), encoding="utf-8")
+    (input_dir / "cell1.txt").write_text(_raw_csv(3.2), encoding="utf-8")
+    manifest = tmp_path / "manifest.jsonl"
+
+    records = batch_convert(
+        input_dir, output_dir, manifest_path=manifest, cycler="generic", write_sidecars=True
+    )
+
+    assert _batch_voltages(records) == {"cell1.csv": 3.1, "cell1.txt": 3.2}
+    assert [Path(record["output_path"]).name for record in records] == ["cell1.bds.csv", "cell1.txt.bds.csv"]
+    assert [
+        json.loads(line)["output_path"] for line in manifest.read_text(encoding="utf-8").splitlines()
+    ] == [record["output_path"] for record in records]
+    for record in records:
+        sidecar = Path(record["output_path"] + ".conversion-report.json")
+        assert json.loads(sidecar.read_text(encoding="utf-8"))["input_path"] == record["input_path"]
+
+
+def test_batch_convert_keeps_output_names_that_do_not_collide(tmp_path):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    (input_dir / "eis.csv").write_text(
+        "Frequency_Hz,Zreal_Ohm,Zimag_Ohm\n1000,0.02,-0.001\n", encoding="utf-8"
+    )
+    (input_dir / "failed.csv").write_text("not,enough\n1,2\n", encoding="utf-8")
+    (input_dir / "notes.csv").write_text("This folder documents the experiment.\n", encoding="utf-8")
+    for name in ("eis", "failed", "notes"):
+        (input_dir / f"{name}.txt").write_text(_raw_csv(3.2), encoding="utf-8")
+
+    records = batch_convert(input_dir, tmp_path / "output", cycler="generic")
+
+    assert {
+        Path(record["input_path"]).name: record["output_path"] and Path(record["output_path"]).name
+        for record in records
+    } == {
+        "eis.csv": "eis.eis.csv",
+        "eis.txt": "eis.bds.csv",
+        "failed.csv": None,
+        "failed.txt": "failed.bds.csv",
+        "notes.csv": None,
+        "notes.txt": "notes.bds.csv",
+    }
+
+
+def test_batch_convert_keeps_names_apart_that_differ_in_case(tmp_path):
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+    input_dir.mkdir()
+    output_dir.mkdir()
+    (input_dir / "Cell1.csv").write_text(_raw_csv(3.1), encoding="utf-8")
+    (input_dir / "cell1.txt").write_text(_raw_csv(3.2), encoding="utf-8")
+    (output_dir / "Cell1.bds.csv").touch()
+    if not (output_dir / "cell1.bds.csv").exists():
+        # Stand-in for a file system that ignores case: both names open the same file.
+        (output_dir / "cell1.bds.csv").symlink_to("Cell1.bds.csv")
+
+    records = batch_convert(input_dir, output_dir, cycler="generic")
+
+    assert _batch_voltages(records) == {"Cell1.csv": 3.1, "cell1.txt": 3.2}
+    assert [Path(record["output_path"]).name for record in records] == ["Cell1.bds.csv", "cell1.txt.bds.csv"]
+
+
+def test_batch_convert_keeps_a_sheet_and_a_file_of_its_output_name_apart(tmp_path):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    workbook = Workbook()
+    workbook.active.title = "A"
+    for row in (["Test Time (s)", "Voltage (V)", "Current (A)"], [0, 3.1, 0.1], [1, 3.1, 0.1]):
+        workbook.active.append(row)
+    workbook.save(input_dir / "cell1.xlsx")
+    (input_dir / "cell1_A.csv").write_text(_raw_csv(3.2), encoding="utf-8")
+
+    records = batch_convert(input_dir, tmp_path / "output", cycler="generic", excel_sheets="all")
+
+    assert _batch_voltages(records) == {"cell1.xlsx": 3.1, "cell1_A.csv": 3.2}
+    assert [Path(record["output_path"]).name for record in records] == [
+        "cell1_A.bds.csv",
+        "cell1_A.csv.bds.csv",
+    ]
+
+
+def test_batch_convert_keeps_a_folder_and_archives_of_its_name_apart(tmp_path):
+    input_dir = tmp_path / "input"
+    (input_dir / "run").mkdir(parents=True)
+    (input_dir / "run" / "cell1.csv").write_text(_raw_csv(3.1), encoding="utf-8")
+    with zipfile.ZipFile(input_dir / "run.zip", "w") as archive:
+        archive.writestr("cell1.csv", _raw_csv(3.2))
+    with tarfile.open(input_dir / "run.tar", "w") as archive:
+        archive.add(input_dir / "run" / "cell1.csv", "cell1.csv")
+
+    records = batch_convert(input_dir, tmp_path / "output", recursive=True, cycler="generic")
+
+    assert {
+        Path(record["output_path"]).name: pl.read_csv(record["output_path"])["Voltage (V)"][0]
+        for record in records
+    } == {"cell1.bds.csv": 3.1, "cell1.csv.bds.csv": 3.1, "cell1.csv-2.bds.csv": 3.2}
+
+
+def test_batch_error_record_does_not_name_the_output_of_another_input(tmp_path):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    (input_dir / "cell1.csv").write_text(_raw_csv(3.1), encoding="utf-8")
+    (input_dir / "cell1.xlsx").write_bytes(b"not a workbook")
+
+    converted, failed = batch_convert(input_dir, tmp_path / "output", cycler="generic", excel_sheets="all")
+
+    assert Path(converted["output_path"]).name == "cell1.bds.csv"
+    assert failed["status"] == "error" and failed["output_path"] is None
 
 
 def test_convert_pybamm_target_writes_drive_cycle_table(tmp_path):

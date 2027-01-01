@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from hashlib import file_digest
+from itertools import chain, count
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any
@@ -803,6 +804,7 @@ def batch_convert(
         raise ConversionError("batch excel_sheets='name' requires sheet=<sheet name> or CLI --sheet.")
 
     records: list[dict[str, Any]] = []
+    written: dict[str, list[Path]] = {}
     with batch_sources(input_root, recursive=recursive, supported_suffixes=_BATCH_INPUT_SUFFIXES) as sources:
         for source in sources:
             path = source.path
@@ -834,20 +836,16 @@ def batch_convert(
                         target=target,
                         archive_path=source.archive_path,
                         archive_member=source.archive_member,
+                        written=written,
                         fail_fast=fail_fast,
                     )
                 )
             except Exception as exc:
-                output_path = (
-                    output_root
-                    / relative.parent
-                    / f"{relative.stem}.{output_suffix_for_target(target)}.{format}"
-                )
                 record = {
                     "status": "error",
                     "record_type": "error",
                     "input_path": str(path),
-                    "output_path": str(output_path),
+                    "output_path": None,
                     "archive_path": str(source.archive_path) if source.archive_path else None,
                     "archive_member": source.archive_member,
                     "error_type": type(exc).__name__,
@@ -1201,6 +1199,22 @@ def _auto_process_timeseries(
     )
 
 
+def _batch_output_path(folder: Path, source: Path, ending: str, written: dict[str, list[Path]]) -> Path:
+    """Return the output path of `source`: its stem, and its extension too where this batch has used the stem.
+
+    A number follows only if that name is used as well, such as for the same file in a folder and in an archive.
+    `written` holds the output files of this batch by case-folded path.
+    """
+
+    def is_written(path: Path) -> bool:
+        # `Cell1` and `cell1` name the same file where the file system ignores case.
+        similar = written.get(str(path).casefold(), [])
+        return path in similar or (path.exists() and any(path.samefile(other) for other in similar))
+
+    names = chain([source.stem, source.name], (f"{source.name}-{number}" for number in count(2)))
+    return next(path for name in names if not is_written(path := folder / f"{name}{ending}"))
+
+
 def _batch_convert_one(
     path: Path,
     output_root: Path,
@@ -1227,6 +1241,7 @@ def _batch_convert_one(
     target: str,
     archive_path: Path | None,
     archive_member: str | None,
+    written: dict[str, list[Path]],
     fail_fast: bool = False,
 ) -> list[dict[str, Any]]:
     sheet_values: list[str | int | None] = [sheet]
@@ -1237,6 +1252,7 @@ def _batch_convert_one(
         sheet_values = sheet_names if excel_sheets == "all" else sheet_names[:1]
 
     records: list[dict[str, Any]] = []
+    output_folder = output_root / relative.parent
     for sheet_value in sheet_values:
         try:
             kind = detect_kind(path, sheet=sheet_value)
@@ -1247,10 +1263,9 @@ def _batch_convert_one(
             ):
                 kind = DataKindResult("timeseries", 1.0, "Explicit time-series mapping profile", str(path))
             output_suffix = "eis" if kind.kind == "eis" else output_suffix_for_target(target)
-            sheet_stem = f"{relative.stem}_{sheet_value}" if sheet_value is not None else relative.stem
-            if path.suffix.lower() == ".ism":
-                sheet_stem = relative.name  # an ASCII list of the same name has its own output
-            output_path = output_root / relative.parent / f"{sheet_stem}.{output_suffix}.{format}"
+            sheet_ending = f"_{sheet_value}" if sheet_value is not None else ""
+            ending = f"{sheet_ending}.{output_suffix}.{format}"
+            output_path = _batch_output_path(output_folder, relative, ending, written)
             base_record = {
                 "input_path": str(path),
                 "archive_path": str(archive_path) if archive_path else None,
@@ -1284,7 +1299,7 @@ def _batch_convert_one(
                 continue
             if kind.kind == "procedure":
                 procedure = read_procedure(path)
-                procedure_path = output_root / relative.parent / f"{relative.stem}.procedure.json"
+                procedure_path = _batch_output_path(output_folder, relative, ".procedure.json", written)
                 procedure_path.parent.mkdir(parents=True, exist_ok=True)
                 procedure_path.write_text(json.dumps(procedure.to_dict(), indent=2), encoding="utf-8")
                 records.append(
@@ -1359,6 +1374,9 @@ def _batch_convert_one(
                     "error": str(exc),
                 }
             )
+    for record in records:
+        if output := record["output_path"]:
+            written.setdefault(output.casefold(), []).append(Path(output))
     return records
 
 

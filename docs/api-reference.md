@@ -304,6 +304,21 @@ written as JSONL.
 Archives are expanded into temporary storage. Supported archive suffixes are
 `.zip`, `.tar`, `.tar.gz`, and `.tgz`.
 
+An output is named after the stem of its input: `cell1.mpt` gives `cell1.bds.csv`.
+If an earlier input of the same batch has already written a file of that name, the
+output keeps the extension of its input as well:
+
+| Input | Output |
+| --- | --- |
+| `cell1.mpr` | `cell1.bds.csv` |
+| `cell1.mpt` | `cell1.mpt.bds.csv` |
+
+A number follows (`cell1.mpt-2.bds.csv`) if that name is used too, for example when a
+folder and an archive hold the same file. Files in a folder are converted in name
+order, archive members in the order of the archive. An input that is skipped or fails
+does not use a name, and an impedance file (`cell1.eis.csv`) does not collide with a
+time series. `output_path` in the record of each input names the file that was written.
+
 ## Intake Audit
 
 ### `inspect`
@@ -486,7 +501,8 @@ it does not know or an end condition that goes outside the procedure. Malformed 
 binary procedure files raise `UnsupportedFormatError`.
 
 `batch_convert` writes each procedure file it meets as `<name>.procedure.json` (record type
-`procedure`), and `explain` and `doctor` report the status `procedure`.
+`procedure`; for inputs with the same stem see [Batch Conversion](#batch-conversion)), and
+`explain` and `doctor` report the status `procedure`.
 
 ### `list_supported_formats`
 
@@ -678,7 +694,7 @@ Common fields include:
 | Field | Meaning |
 | --- | --- |
 | `input_path` | Path used by the converter. For archive members this is the temporary extracted path. |
-| `output_path` | Written output path for converted records; `null` for skipped records. |
+| `output_path` | Output file written for this input; `null` for skipped and error records. |
 | `archive_path` | Source archive path when the record came from an archive. |
 | `archive_member` | Original member name inside an archive. |
 | `sheet_name` | Workbook sheet used for the record, or `null`. |

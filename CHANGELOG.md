@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `batch_convert()` and `bds batch`: **lost results fixed.** Inputs with the same stem in one folder, such as `cell1.mpr`
+  and `cell1.mpt` or Maccor `cell1.001` and `cell1.002`, were written to the same output, and only the last one was left.
+  The first one converted now keeps the name `cell1.bds.csv`; the output of each later one keeps the extension of its
+  input (`cell1.mpt.bds.csv`). This also holds for procedure files, workbook sheets, and a folder beside an archive of its
+  name. Other output names are unchanged. Convert folders with such files again: `cell1.bds.csv` held the data of the
+  last input and now holds that of the first.
+- Batch records: `output_path` is `null` for every input that failed. A workbook that could not be opened, or a run with
+  `fail_fast`, named an output that was not written or came from another input.
 - `chroma`: read the Detail report of the 17020 software (first line `Channel:`; bdc_000426). Its current is already
   signed, the time comes from `DWell Time(ms)` and `Step DWell Time(ms)`, and the signed per-step `Capacity(Ah)` is
   split into charge and discharge. The Step report beside it has one row per step: it is detected as `summary`, and
