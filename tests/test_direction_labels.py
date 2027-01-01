@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import polars as pl
+
 import bds
 
 FIXTURE = Path(__file__).parent / "fixtures" / "maccor" / "tab_export.txt"
@@ -32,3 +34,17 @@ def test_unclassified_label_is_listed_without_a_direction(tmp_path):
     assert unknown["direction"] is None
     assert unknown["rows"] == 1
     assert unknown["nonzero_current_rows"] == 0
+
+
+def test_maccor_mode_letters_split_the_step_counters():  # bdc_000154
+    path = Path(__file__).parent / "fixtures" / "maccor" / "text-export-modes-excerpt.txt"
+
+    data, report = bds.read_with_report(path)
+
+    assert report.cycler == "maccor" and report.validation.valid
+    charge, discharge = data.filter(pl.col("current_a") > 0), data.filter(pl.col("current_a") < 0)
+    assert charge["charge_capacity_ah"].to_list()[:4] == [0, 0.019, 0.038, 0.056]
+    assert (charge["charge_capacity_ah"][-1], charge["charge_energy_wh"][-1]) == (0.762, 2.617)
+    assert charge["discharge_capacity_ah"].drop_nulls().to_list() == [0]
+    assert discharge["discharge_capacity_ah"].max() == 0.021
+    assert data["source_capacity_ah"].null_count() == 0

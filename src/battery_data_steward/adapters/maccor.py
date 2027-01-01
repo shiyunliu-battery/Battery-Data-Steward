@@ -68,6 +68,8 @@ class MaccorAdapter(GenericAdapter):
         "charge_energy_wh": ("Chg Energy (Wh)", "Chg Energy (WHr)"),
         "discharge_energy_wh": ("DChg Energy (Wh)", "DChg Energy (WHr)"),
         "power_w": ("Power", "Power(W)"),
+        # The mode letter (C charge, D discharge, R rest) splits the per-step Capacity and Energy counters.
+        "status": ("MD",),
         "internal_resistance_ohm": ("ACImp/Ohms", "DCIR/Ohms", "ACImp (Ohms)", "DCIR (Ohms)"),
     }
 
