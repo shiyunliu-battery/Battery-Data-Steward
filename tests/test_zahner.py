@@ -135,4 +135,4 @@ def test_batch_reads_a_spectrum_once_when_its_list_lies_beside_it(tmp_path):
     assert records["a.ism"]["record_type"] == "skipped"
     assert records["a.ism"]["skip_reason"] == "the same spectrum is read from a.txt"
     written = {name: Path(r["output_path"]).name for name, r in records.items() if r["output_path"]}
-    assert written == {"a.txt": "a.eis.csv", "b.ism": "b.ism.eis.csv", "b.txt": "b.eis.csv"}
+    assert written == {"a.txt": "a.eis.csv", "b.ism": "b.eis.csv", "b.txt": "b.txt.eis.csv"}

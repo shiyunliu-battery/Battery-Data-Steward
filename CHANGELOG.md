@@ -1,7 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.7.19 - 2027-01-01
 
+- `batch_convert()` and `bds batch`: **lost results fixed.** Inputs with the same stem in one folder, such as `cell1.mpr`
+  and `cell1.mpt` or Maccor `cell1.001` and `cell1.002`, were written to the same output, and only the last one was left.
+  The first one converted now keeps the name `cell1.bds.csv`; the output of each later one keeps the extension of its
+  input (`cell1.mpt.bds.csv`). This also holds for procedure files, workbook sheets, and a folder beside an archive of its
+  name. Other output names are unchanged. Convert folders with such files again: `cell1.bds.csv` held the data of the
+  last input and now holds that of the first.
+- Batch records: `output_path` is `null` for every input that failed. A workbook that could not be opened, or a run with
+  `fail_fast`, named an output that was not written or came from another input.
+- A `.tar` file whose last member is an `.xlsx` or `.zip` file was read as that file, and the other members were left
+  out without a message. It is now read as a tar file.
+- `batch_convert()` and `bds batch`: **wrong data fixed.** Two members of an archive could be extracted to the same
+  temporary file, and both were then converted from the data of the second one with the status `ok`. This happened for
+  names that differ only in replaced characters (`a:b.csv` and `a?b.csv`), for a nested archive beside a folder of its
+  name (`x.zip` and `x/`), and for archives in a folder whose own names differ only in replaced characters. Each member
+  now has a file of its own, also where the file system ignores case (`Cell1.csv` and `cell1.csv`). File names are
+  unchanged, and the outputs of such members are kept apart as described above.
+- An archive that holds the same member twice gives one record, from the later entry, as when a tar file is unpacked.
+  It gave two records, both with the data of the later entry.
+- A nested archive beside a file of its name without the extension (`x.zip` and `x`, `x.tar.gz` and `x.tar`) no longer
+  stops the batch.
 - `chroma`: read the Detail report of the 17020 software (first line `Channel:`; bdc_000426). Its current is already
   signed, the time comes from `DWell Time(ms)` and `Step DWell Time(ms)`, and the signed per-step `Capacity(Ah)` is
   split into charge and discharge. The Step report beside it has one row per step: it is detected as `summary`, and

@@ -129,6 +129,21 @@ def test_batch_convert_writes_the_programme(tmp_path):
     assert written["format"] == "maccor-procedure-xml" and len(written["steps"]) == 3
 
 
+def test_batch_convert_keeps_procedures_with_the_same_stem_apart(tmp_path):
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / "plan.000").write_bytes(GOTO_END.read_bytes())
+    (source / "plan.001").write_bytes(EXP.read_bytes())
+    records = bds.batch_convert(source, tmp_path / "out")
+    assert [Path(record["output_path"]).name for record in records] == [
+        "plan.procedure.json",
+        "plan.001.procedure.json",
+    ]
+    for record, original in zip(records, (GOTO_END, EXP), strict=True):
+        written = json.loads(Path(record["output_path"]).read_text())
+        assert written["steps"] == bds.read_procedure(original).to_dict()["steps"]
+
+
 def test_explain_and_doctor_name_the_procedure():
     assert bds.explain(EXP).status == "procedure"
     assert bds.doctor(EXP).status == "procedure"

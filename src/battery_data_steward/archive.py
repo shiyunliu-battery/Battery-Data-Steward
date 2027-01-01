@@ -8,7 +8,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .exceptions import FileIOError, UnsupportedFormatError
 
@@ -68,7 +68,7 @@ def batch_sources(
                     sources.extend(
                         _expand_archive_sources(
                             path,
-                            temp_root / safe_member_path(relative),
+                            _unused_target(temp_root, relative, {}),
                             relative.with_suffix(""),
                             supported_suffixes=supported_suffixes,
                             depth=0,
@@ -121,10 +121,11 @@ def _expand_archive_sources(
     if depth > max_depth:
         raise UnsupportedFormatError(f"Archive nesting exceeds maximum depth {max_depth}: {archive_path}")
     target_root.mkdir(parents=True, exist_ok=True)
-    if zipfile.is_zipfile(archive_path):
-        members = _extract_zip(archive_path, target_root, max_member_bytes, max_total_bytes)
-    elif tarfile.is_tarfile(archive_path):
+    # Tar first: `is_zipfile` also accepts a tar file that ends with a zip file, such as an .xlsx member.
+    if tarfile.is_tarfile(archive_path):
         members = _extract_tar(archive_path, target_root, max_member_bytes, max_total_bytes)
+    elif zipfile.is_zipfile(archive_path):
+        members = _extract_zip(archive_path, target_root, max_member_bytes, max_total_bytes)
     else:
         raise UnsupportedFormatError(f"Unsupported archive format: {archive_path}")
 
@@ -135,7 +136,7 @@ def _expand_archive_sources(
             sources.extend(
                 _expand_archive_sources(
                     member_path,
-                    target_root / safe_member_path(member_name).with_suffix(""),
+                    _unused_target(target_root, safe_member_path(member_name).with_suffix(""), {}),
                     relative.with_suffix(""),
                     supported_suffixes=supported_suffixes,
                     depth=depth + 1,
@@ -163,14 +164,15 @@ def _extract_zip(
     max_total_bytes: int,
 ) -> list[tuple[Path, str]]:
     extracted: list[tuple[Path, str]] = []
+    folders: dict[str, PurePosixPath] = {}
     total = 0
     with zipfile.ZipFile(archive_path) as archive:
-        for info in archive.infolist():
-            if info.is_dir():
-                continue
+        # A later entry of the same member replaces the earlier one, as when the archive is unpacked.
+        members = {PurePosixPath(info.filename): info for info in archive.infolist() if not info.is_dir()}
+        for info in members.values():
             total += info.file_size
             _check_archive_limits(info.filename, info.file_size, total, max_member_bytes, max_total_bytes)
-            target = _safe_target(target_root, info.filename)
+            target = _unused_target(target_root, info.filename, folders)
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(info) as source, target.open("wb") as handle:
                 handle.write(source.read())
@@ -185,17 +187,18 @@ def _extract_tar(
     max_total_bytes: int,
 ) -> list[tuple[Path, str]]:
     extracted: list[tuple[Path, str]] = []
+    folders: dict[str, PurePosixPath] = {}
     total = 0
     with tarfile.open(archive_path) as archive:
-        for member in archive.getmembers():
-            if not member.isfile():
-                continue
+        # A later entry of the same member replaces the earlier one, as when the archive is unpacked.
+        members = {PurePosixPath(member.name): member for member in archive.getmembers() if member.isfile()}
+        for member in members.values():
             total += member.size
             _check_archive_limits(member.name, member.size, total, max_member_bytes, max_total_bytes)
             source = archive.extractfile(member)
             if source is None:
                 continue
-            target = _safe_target(target_root, member.name)
+            target = _unused_target(target_root, member.name, folders)
             target.parent.mkdir(parents=True, exist_ok=True)
             with source, target.open("wb") as handle:
                 handle.write(source.read())
@@ -216,7 +219,26 @@ def _check_archive_limits(
         raise UnsupportedFormatError("Archive extracted size exceeds total limit.")
 
 
-def _safe_target(target_root: Path, member_name: str) -> Path:
+def _unused_target(target_root: Path, member: str | Path, folders: dict[str, PurePosixPath]) -> Path:
+    """Return the path for `member`, below a numbered folder (`~2`, `~3`, ...) if another member has it.
+
+    Different members can lead to one path: `a:b` and `a?b` are both cleaned to `a_b`, and a file system that
+    ignores case opens `Cell1` for `cell1`. The file name stays as it is because adapters find files that belong
+    together by name in one folder. For the same reason two folders of the archive never share an extracted one;
+    `folders` holds the archive folder each extracted folder belongs to. A cleaned name has no `~`.
+    """
+    folder = PurePosixPath(member).parent
+    root, number = target_root, 1
+    while True:
+        target = _safe_target(root, member)
+        owner = folders.setdefault(str(target.parent).casefold(), folder)
+        if owner == folder and not target.exists():
+            return target
+        number += 1
+        root = target_root / f"~{number}"
+
+
+def _safe_target(target_root: Path, member_name: str | Path) -> Path:
     target = (target_root / safe_member_path(member_name)).resolve()
     root = target_root.resolve()
     if root != target and root not in target.parents:
