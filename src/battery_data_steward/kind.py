@@ -10,6 +10,7 @@ from typing import Any
 import polars as pl
 
 from .adapters.cadex import CadexAdapter
+from .adapters.chroma import STEP_REPORT_COLUMNS
 from .adapters.nebula import NebulaAdapter
 from .adapters.normalization import find_embedded_actual_measurement
 from .adapters.solartron import SolartronAdapter
@@ -20,6 +21,7 @@ from .io import read_table_with_metadata, sample_text, xlsx_sheet_names
 from .mdf import ESD_PROGRAM, mdf4_program, mdf4_signature
 from .procedure import detect_procedure
 from .schema import CANONICAL_COLUMNS, canonical_label_for, symbol_label
+from .zahner_ism import ism_signature
 
 
 @dataclass
@@ -106,6 +108,8 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
                 {"mdf_version": version},
             )
         return DataKindResult("unsupported", 0.95, "Unrecognized ASAM MDF 4 file header", str(input_path))
+    if suffix == ".ism" and ism_signature(input_path):
+        return DataKindResult("eis", 0.95, "Zahner Thales binary impedance spectrum", str(input_path))
     procedure_format = detect_procedure(input_path)
     if procedure_format is not None:
         return DataKindResult(
@@ -120,7 +124,9 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
         return DataKindResult(
             "unsupported",
             0.95,
-            f"file suffix {suffix} is not a tabular battery data format",
+            "not a Zahner Thales binary spectrum of the version BDS reads, or cut short"
+            if suffix == ".ism"
+            else f"file suffix {suffix} is not a tabular battery data format",
             str(input_path),
         )
     if any(marker in name for marker in UNSUPPORTED_NAME_MARKERS):
@@ -161,6 +167,14 @@ def detect_kind(path: str | Path, *, sheet: str | int | None = None) -> DataKind
             "Arbin aggregate statistics without sample identifiers",
             str(input_path),
             {"columns": columns, "role": "statistics"},
+        )
+    if set(columns) >= STEP_REPORT_COLUMNS:
+        return DataKindResult(
+            "summary",
+            0.98,
+            "Chroma Battery Pro Step report: one row per step, not individual records",
+            str(input_path),
+            {"columns": columns, "role": "step report"},
         )
     if looks_like_eis_columns(_populated_columns(result.data)):
         if not _may_hold_a_spectrum(result.data):
@@ -263,6 +277,15 @@ def is_arbin_summary(columns: list[str]) -> bool:
         and {"cycleindex", "chargetimes", "dischargetimes"} <= names
         and bool(names & {"vmaxoncyclev", "meanvoltagev", "coulombicefficiency"})
     )
+
+
+def summary_table(columns: list[str]) -> str | None:
+    """Name the instrument summary a table holds; None for a table of individual records."""
+    if is_arbin_summary(columns):
+        return "Arbin summary statistics"
+    if set(columns) >= STEP_REPORT_COLUMNS:
+        return "A Chroma Battery Pro Step report"
+    return None
 
 
 def _looks_like_timeseries(columns: list[str]) -> bool:

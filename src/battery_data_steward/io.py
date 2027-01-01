@@ -21,6 +21,7 @@ import polars as pl
 
 from .exceptions import InconsistentSourceError, UnsupportedFeatureError, UnsupportedFormatError
 from .mdf import mdf4_program, mdf4_signature, read_mdf4
+from .zahner_ism import ism_signature, read_ism
 
 DEFAULT_ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "gb18030", "latin-1")
 logger = logging.getLogger(__name__)
@@ -63,6 +64,8 @@ def sample_text(path: str | Path, limit: int = 65536) -> str:
         return (
             f"ASAM MDF {version} {mdf4_program(path)}".strip()[:limit] if version else "ASAM MDF unrecognized"
         )
+    if path.suffix.lower() == ".ism":
+        return "Zahner Thales binary impedance file" if ism_signature(path) else ""
     if path.suffix.lower() == ".xlsx":
         try:
             return sample_xlsx(path, limit=limit)
@@ -175,9 +178,8 @@ def read_table_with_metadata(
     options = options or {}
     suffix = path.suffix.lower()
     if suffix == ".ism":
-        raise UnsupportedFormatError(
-            f"{path.name} is a Zahner Thales binary impedance file; read the ASCII list (.txt) Thales saves with it."
-        )
+        data, metadata = read_ism(path)
+        return TableReadResult(data, metadata)
     if suffix == ".mpr":
         return read_biologic_mpr(path)
     if suffix == ".dta":
@@ -231,9 +233,9 @@ def read_table_with_metadata(
         end = next((i for i in range(header_idx, end) if lines[i].strip() == "THD-data:"), end)
     table_text = "\n".join(lines[header_idx:end])
     separator = delimiter
-    if eis_layout is not None and delimiter == " ":
+    if eis_layout is not None and delimiter in {" ", _TAB_RUN}:
         separator = "\t"
-        table_text = "\n".join("\t".join(line.split()) for line in lines[header_idx:end])
+        table_text = "\n".join("\t".join(_text_fields(line, delimiter)) for line in lines[header_idx:end])
     source = StringIO(table_text)
     metadata = {
         "source_format": suffix.lstrip(".") or "text",
@@ -1221,6 +1223,9 @@ def infer_delimiter(line: str) -> str:
     return " " if re.search(r"\S+\s+\S+", line.strip()) else ","
 
 
+_TAB_RUN = "\t+"  # columns aligned with a varying number of tabs
+
+
 def _eis_text_layout(lines: list[str]) -> tuple[int, str] | None:
     """A named spectrum header and matching data rows outrank punctuation counts."""
     from .eis import looks_like_eis_columns
@@ -1229,7 +1234,7 @@ def _eis_text_layout(lines: list[str]) -> tuple[int, str] | None:
         lowered = line.lower()
         if "freq" not in lowered:
             continue
-        for separator in ("\t", ";", ",", "|", " "):
+        for separator in ("\t", ";", ",", "|", _TAB_RUN, " "):
             fields = _text_fields(line, separator)
             if len(fields) < 3 or not looks_like_eis_columns(fields):
                 continue
@@ -1250,6 +1255,8 @@ def _eis_text_layout(lines: list[str]) -> tuple[int, str] | None:
 def _text_fields(line: str, separator: str) -> list[str]:
     if separator == " ":
         return line.split()
+    if separator == _TAB_RUN:
+        return [cell.strip() for cell in re.split(r"\t+", line.strip())]
     return [cell.strip() for cell in next(csv.reader([line], delimiter=separator))]
 
 
