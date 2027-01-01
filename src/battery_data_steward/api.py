@@ -14,6 +14,7 @@ import polars as pl
 from .adapters.base import Adapter, AdapterResult
 from .adapters.neware import group_neware_record_files
 from .adapters.registry import adapter_metadata, all_adapters, detect_adapter, get_adapter
+from .adapters.zahner import list_of_same_spectrum
 from .archive import batch_sources
 from .biologic_runs import RunInputs, discover_biologic_runs
 from .eis import convert_eis as _convert_eis
@@ -44,7 +45,7 @@ from .export import (
     list_export_targets as _list_export_targets,
 )
 from .io import read_bds_like, write_dataframe, write_json, write_jsonl
-from .kind import DataKindResult, is_arbin_summary
+from .kind import DataKindResult, summary_table
 from .kind import detect_kind as _detect_kind
 from .procedure import Procedure
 from .procedure import read_procedure as _read_procedure
@@ -419,10 +420,8 @@ def read_with_report(
     except Exception as exc:
         raise ConversionError(f"Could not convert {input_path}: {exc}") from exc
 
-    if is_arbin_summary(result.metadata.get("raw_columns") or []):
-        raise ConversionError(
-            "Arbin summary statistics cannot be used as individual time-series measurements."
-        )
+    if summary := summary_table(result.metadata.get("raw_columns") or []):
+        raise ConversionError(f"{summary} cannot be used as individual time-series measurements.")
 
     sampling = apply_time_sampling_policy(
         result.data,
@@ -893,6 +892,7 @@ _BATCH_INPUT_SUFFIXES = {
     ".mpt",
     ".mpr",
     ".dta",
+    ".ism",
     ".mf4",
     ".mat",
     ".parquet",
@@ -1248,6 +1248,8 @@ def _batch_convert_one(
                 kind = DataKindResult("timeseries", 1.0, "Explicit time-series mapping profile", str(path))
             output_suffix = "eis" if kind.kind == "eis" else output_suffix_for_target(target)
             sheet_stem = f"{relative.stem}_{sheet_value}" if sheet_value is not None else relative.stem
+            if path.suffix.lower() == ".ism":
+                sheet_stem = relative.name  # an ASCII list of the same name has its own output
             output_path = output_root / relative.parent / f"{sheet_stem}.{output_suffix}.{format}"
             base_record = {
                 "input_path": str(path),
@@ -1258,6 +1260,17 @@ def _batch_convert_one(
                 "kind_confidence": kind.confidence,
                 "kind_reason": kind.reason,
             }
+            if path.suffix.lower() == ".ism" and (twin := list_of_same_spectrum(path)):
+                records.append(
+                    {
+                        "status": "skipped",
+                        "record_type": "skipped",
+                        "output_path": None,
+                        "skip_reason": f"the same spectrum is read from {twin.name}",
+                        **base_record,
+                    }
+                )
+                continue
             if kind.kind == "unsupported":
                 records.append(
                     {

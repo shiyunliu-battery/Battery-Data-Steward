@@ -314,6 +314,7 @@ _AUDIT_INPUT_SUFFIXES = {
     ".mpt",
     ".mpr",
     ".dta",
+    ".ism",
     ".mf4",
     ".mat",
     ".parquet",

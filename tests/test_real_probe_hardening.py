@@ -625,6 +625,18 @@ def test_repower_csv_aliases_convert(tmp_path):
     assert validate(df).valid
 
 
+def test_common_headers_alone_are_not_repower(tmp_path):
+    # Voltage(V), Current(A) and Cycle ID also occur in exports of other testers (bdc_000146, bdc_000426)
+    raw = tmp_path / "other.csv"
+    raw.write_text(
+        "Test Time(s),Voltage(V),Current(A),Cycle ID,Step ID\n0,3.4,0.1,1,1\n1,3.5,0.1,1,1\n",
+        encoding="utf-8",
+    )
+
+    confidence = {item["cycler"]: item["confidence"] for item in bds.detect(raw).candidates}
+    assert confidence["repower"] == 0
+
+
 def test_pec_csv_aliases_convert(tmp_path):
     raw = tmp_path / "pec.csv"
     raw.write_text(

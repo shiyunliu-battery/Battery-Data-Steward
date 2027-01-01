@@ -19,6 +19,8 @@ EIS_SCHEMA_VERSION = "eis-2026-05"
 EIS_REQUIRED_COLUMNS = ("Frequency_Hz", "Zre_exp_Ohm", "Zim_exp_Ohm")
 EIS_GENERATED_COLUMNS = (*EIS_REQUIRED_COLUMNS, "-Zim_exp_Ohm", "Phase_exp_deg")
 _POLAR_IMPEDANCE_OHM = "Impedance/Ohm"
+_PRIMED_REAL_COLUMN = "impedance' (\u03a9)"
+_PRIMED_IMAGINARY_COLUMN = "impedance'' (\u03a9)"
 
 _EC_LAB_GEIS_IMPEDANCE = ("Re(Z)/Ohm", "-Im(Z)/Ohm", "|Z|/Ohm", "Phase(Z)/deg")
 _EC_LAB_GEIS_MONITORING = ("time/s", "<Ewe>/V", "<I>/mA")
@@ -85,7 +87,8 @@ class _Units:
 
     def impedance_source(self, *columns: str) -> tuple[str, str]:
         """Return the impedance unit and where it comes from; refuse a declaration the header contradicts."""
-        if any("ohm" in _slug(column.replace("\u03a9", "ohm")) for column in columns):
+        # the capital omega and the ohm sign look alike and have the same lower case
+        if any("ohm" in _slug(column.lower().replace("\u03c9", "ohm")) for column in columns):
             if self.impedance not in (None, "Ohm"):
                 labelled = ", ".join(repr(column) for column in columns)
                 raise ConversionError(
@@ -138,6 +141,7 @@ def _source_message(details: dict[str, Any]) -> str:
         parts.append(
             f"magnitude {columns['magnitude']!r} and phase {columns['phase']!r} in "
             f"{details['phase_unit']} ({details['phase_unit_source']}) converted to real and imaginary parts"
+            + ("; the phase values were negated" if "phase_stored_as" in details else "")
         )
     else:
         stored = details["imaginary_stored_as"]
@@ -213,6 +217,10 @@ def _polar_outputs(
     magnitude = _source_columns({"magnitude": roles["magnitude"]}, generated)["magnitude"]
     phase = _source_columns({"phase": roles["phase"]}, generated)["phase"]
     radians = details["phase_unit"] == "rad"
+    negated = "phase_stored_as" in details
+    how = "converted from radians to degrees" if radians else "as recorded, in degrees"
+    if negated:
+        how = "sign reversed, " + ("converted from radians to degrees" if radians else "in degrees")
     return {
         "Frequency_Hz": _from_file(roles["frequency"], generated, details["frequency_factor_to_hz"], "Hz"),
         "Zre_exp_Ohm": {"from": [magnitude, phase], "kind": "computed", "how": "|Z| cos(phase)"},
@@ -220,8 +228,8 @@ def _polar_outputs(
         "-Zim_exp_Ohm": {"from": ["Zim_exp_Ohm"], "kind": "computed", "how": "-Zim_exp_Ohm"},
         "Phase_exp_deg": {
             "from": [phase],
-            "kind": "converted" if radians else "read",
-            "how": "converted from radians to degrees" if radians else "as recorded, in degrees",
+            "kind": "converted" if radians or negated else "read",
+            "how": how,
         },
     }
 
@@ -566,6 +574,12 @@ def _normalize_eis_frame(
     if phase_unit not in {None, "deg", "rad"}:
         raise ConversionError("phase_unit must be deg or rad.")
     raw = _clean_columns(raw)
+    for column in raw.columns:
+        if "ohm" in column.lower() and raw[column].dtype.is_temporal():
+            raise ConversionError(
+                f"Column {column!r} holds dates or times, not numbers: a spreadsheet program converted the "
+                "instrument's values. Read the original file."
+            )
     nonempty = (
         pl.any_horizontal(
             [
@@ -656,6 +670,7 @@ def _normalize_eis_frame(
             "Zreal1",  # Digatron EIS export
             "WE.Z' (\u03a9)",  # Autolab NOVA export
             _ELECTRIC_REAL_COLUMN,
+            _PRIMED_REAL_COLUMN,
         ),
     )
     zim_col = _find_column(
@@ -683,6 +698,7 @@ def _normalize_eis_frame(
             "Zimg",  # Arbin MITS Pro ACIM export: Im(Z), with Zreal beside Zmod and Zphz
             'WE.-Z" (\u03a9)',  # Autolab NOVA export
             *_ELECTRIC_IMAGINARY_COLUMNS,
+            _PRIMED_IMAGINARY_COLUMN,
         ),
     )
     if freq_col is None or zre_col is None or zim_col is None:
@@ -763,6 +779,9 @@ def looks_like_eis_columns(columns: list[str]) -> bool:
         and any(_slug(column) in slugs for column in _ELECTRIC_IMAGINARY_COLUMNS)
     ):
         return True
+    primed = {_column_key(_PRIMED_REAL_COLUMN), _column_key(_PRIMED_IMAGINARY_COLUMN)}
+    if has_freq and primed <= {_column_key(column) for column in columns}:
+        return True
     has_real = any(
         token in slug
         for slug in slugs
@@ -802,8 +821,13 @@ def _normalize_eis_magnitude_phase_frame(
     freq = [None if value is None else value * f_factor for value in _float_values(raw[freq_col])]
     zmod = [None if value is None else value * z_factor for value in _float_values(raw[zmod_col])]
     phase = _float_values(raw[phase_col])
+    if phase_col.strip().startswith(("-", "\u2212")):
+        phase = [None if value is None else -value for value in phase]
+        details["phase_stored_as"] = "-Phase"
     phase_slug = _slug(phase_col)
-    labelled = "deg" if "deg" in phase_slug else "rad" if "rad" in phase_slug else None
+    labelled = (
+        "deg" if "deg" in phase_slug or "\u00b0" in phase_col else "rad" if "rad" in phase_slug else None
+    )
     if phase_unit is not None and labelled is not None and phase_unit != labelled:
         raise ConversionError(
             f"The phase column {phase_col!r} is labelled in {labelled}, but phase_unit={phase_unit!r} was declared."
@@ -1005,11 +1029,11 @@ def _find_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
         key = candidate.strip().lower()
         if key in exact:
             return exact[key]
-    slugs = {_slug(column): column for column in columns}
+    keys = {_column_key(column): column for column in columns}
     for candidate in candidates:
-        key = _slug(candidate)
-        if key in slugs:
-            return slugs[key]
+        key = _column_key(candidate)
+        if key in keys:
+            return keys[key]
     return None
 
 
@@ -1045,8 +1069,15 @@ def _parse_complex(value: Any) -> complex | None:
 
 
 def _is_negative_imaginary_column(column: str) -> bool:
-    text = column.strip().lower()
+    text = column.strip().lower().replace("\u2212", "-")
     return text.startswith(("-", "we.-")) or "-im" in text or "minus" in text
+
+
+def _column_key(value: str) -> str:
+    """Like ``_slug``, but with the primes: only they tell Z' and Z'' from each other and from the modulus Z."""
+    text = str(value).lower().replace("\u2032", "'").replace("\u2033", "''")
+    text = text.replace('""', '"').replace('"', "''")  # a quoted CSV header doubles the inch mark
+    return re.sub(r"[^a-z0-9']+", "", text)
 
 
 def _slug(value: str) -> str:

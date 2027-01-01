@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- `chroma`: read the Detail report of the 17020 software (first line `Channel:`; bdc_000426). Its current is already
+  signed, the time comes from `DWell Time(ms)` and `Step DWell Time(ms)`, and the signed per-step `Capacity(Ah)` is
+  split into charge and discharge. The Step report beside it has one row per step: it is detected as `summary`, and
+  reading it as a time series is refused.
+- `zahner`: read Thales binary spectra (`.ism`; bdc_000412, bdc_000426) and lists saved as `.csv`, with or without
+  Excel's `sep=,` line. `batch_convert()` converts the list only when an `.ism` file beside it holds the same points
+  and records the `.ism` file as `skipped`.
+- `maccor`: the mode letters in a column named `MD` split the shared `Capacity` and `Energy` counters into charge and
+  discharge (bdc_000154).
+- `basytec`: `Ah[Ah]` is the net charge of the test and no longer read as the charge capacity; it is now
+  `source_capacity_ah`. Charge and discharge capacity come from `Ah-Charge` and `Ah-Discharge` or from the signed
+  `Ah-Step`, and the energies from `Wh[Wh]` and `Wh-Step` in the same way (bdc_000015, bdc_000398).
+- `scienlab`: the charge counters `Qpos[As]` and `Qneg[As]` of a report are read as charge and discharge capacity
+  (bdc_000303).
+- `autolab`: NOVA text exports with `WE(1).` columns are recognised, also when several measurements were written to one
+  file. Their net charge is read as `source_capacity_ah` (bdc_000217).
+- `repower`: a table with only common headers such as `Voltage(V)` and `Current(A)` is no longer detected as Repower
+  (bdc_000146, bdc_000194, bdc_000426). Its values are read as before, by the generic reader.
+- EIS: read `impedance' (Ω)` and `impedance'' (Ω)` as the real and imaginary part, and text tables aligned with a
+  varying number of tabs (bdc_000426).
+- EIS: **wrong values fixed.** Headers such as `Z' (Ω)`, `-Z'' (Ω)`, `Z (Ω)` and `|Z|` were matched without their primes
+  and bars, so the modulus could be read as both the real and the imaginary part, without a warning. This affected NOVA
+  text exports and every table with a bare `|Z|` column and a phase (bdc_000217). Convert such files again.
+- EIS: a phase stored as `-Phase` is negated, and `°` in the header counts as degrees.
+- EIS: impedance columns that a spreadsheet program turned into dates or times are refused with a clear message; a
+  polars error was raised before (bdc_000402).
+
 ## 0.7.18 - 2027-01-01
 
 - BioLogic: a text export with the absolute clock in `time/s` (BT-Lab, bdc_000100) lists its own headers in the report

@@ -5,3 +5,6 @@ Data Commons `bdc_000154`). It holds lines 1–40 and 990–1030 of `LIW013/LIW0
 `a18beca4785ac19de25f6d19243ae3537d574b955ee712e0f44795c49c822ada`): the four header lines, the first records and
 the records around the thousandth, where `Rec` starts to be written with a thousands separator. Lines are copied
 unchanged and in order, with LF line endings (the source file uses CRLF).
+
+`text-export-modes-excerpt.txt` holds lines 1–6, 244–249 and 285–291 of the same file, copied the same way: the header
+lines, the end of a rest (`MD` = `R`), a constant-current charge (`C`) and the start of the discharge after it (`D`).

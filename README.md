@@ -66,6 +66,9 @@ Solartron, Elektro-Automatik, Metrohm Autolab, Zahner and Hioki exports.
 Generic readers handle CSV, Excel, MATLAB and Parquet tables with
 recognisable time, voltage and current columns.
 
+Zahner spectra are read from the Thales `.ism` binary as well as from its ASCII lists,
+and Chroma 17020 Detail reports are read beside Battery Pro exports.
+
 BDS 0.7.17 preserves Chroma loop counters, step labels and step end reasons.
 See [step and cycle semantics](docs/step-cycle-semantics.md).
 

@@ -7,8 +7,13 @@ from typing import Any
 
 import polars as pl
 
+from ..reports import DetectionResult
 from .base import AdapterResult
 from .generic import GenericAdapter
+
+# Headers of Repower exports that other testers do not write. Voltage(V), Current(A) and Cycle ID alone also occur in
+# Chroma, Neware and PNE tables.
+_OWN_HEADERS = ("relative time(", "step state")
 
 
 class RepowerAdapter(GenericAdapter):
@@ -40,6 +45,11 @@ class RepowerAdapter(GenericAdapter):
         "discharge_energy_wh": ("Discharge Energy(Wh)", "Discharge energy [W.h]"),
         "ambient_temperature_deg_c": ("Temperature [degC]", "Temperature(degC)"),
     }
+
+    def sniff(self, path: Path, sample: str) -> DetectionResult:
+        if not any(header in sample.lower() for header in _OWN_HEADERS):
+            return DetectionResult(self.id, 0.0, "no Repower time or step-state column")
+        return super().sniff(path, sample)
 
     def read_raw_with_metadata(self, path: Path, options: dict[str, Any] | None = None) -> AdapterResult:
         result = super().read_raw_with_metadata(path, options=options)
