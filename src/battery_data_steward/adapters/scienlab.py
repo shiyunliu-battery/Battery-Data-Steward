@@ -14,11 +14,13 @@ from ..mdf import ESD_PROGRAM
 from ..profiles import profile_column_map
 from ..reports import DetectionResult
 from .base import AdapterResult
+from .counters import add_counter, counter_values, discharge_counters_as_magnitudes
 from .generic import GenericAdapter
 
 _REQUIRED = {"time", "teststep", "u[v]", "i[a]"}
 _MDF_CHANNELS = {"voltage_v": "U", "current_a": "I", "ambient_temperature_deg_c": "ClimaTemp"}
 _ACCUMULATORS = {"qpos[as]", "qneg[as]", "epos[j]", "eneg[j]"}
+_CHARGE_COUNTERS = {"qpos[as]": "charge_capacity_ah", "qneg[as]": "discharge_capacity_ah"}
 
 
 def _header_key(text: str) -> str:
@@ -132,7 +134,7 @@ class ScienlabAdapter(GenericAdapter):
         clock = next((name for name in raw.columns if _header_key(name) == "time"), None)
         if clock and not mapping.get("date_time") and clock not in mapping.get("test_time_s", ()):
             mapping["date_time"] = [clock]
-        return super().normalize(
+        result = super().normalize(
             raw,
             profile={**(profile or {}), "columns": mapping},
             strict=strict,
@@ -140,3 +142,20 @@ class ScienlabAdapter(GenericAdapter):
             current_sign=current_sign,
             repair_policy=repair_policy,
         )
+        if (profile or {}).get("raw_current_sign") in {None, self.raw_current_sign}:
+            self._add_charge_counters(result, raw, (profile or {}).get("decimal_separator"))
+        return result
+
+    @staticmethod
+    def _add_charge_counters(result: AdapterResult, raw: pl.DataFrame, decimal: str | None) -> None:
+        """``Qpos`` and ``Qneg`` are running totals that go on from one test to the next. The energy counters beside
+        them stay unmapped: in a report of bdc_000303 they stand still while the charge counters run."""
+        for key, label in _CHARGE_COUNTERS.items():
+            source = next((name for name in raw.columns if _header_key(name) == key), None)
+            if source is None or source not in result.metadata["unmapped_columns"]:
+                continue
+            if label in result.data.columns:
+                continue
+            values = counter_values(raw, source, decimal) / 3600
+            add_counter(result, raw, source, label, values=values, transform="running total, A s / 3600")
+        discharge_counters_as_magnitudes(result)
