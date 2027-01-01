@@ -120,6 +120,15 @@ def test_bt_lab_text_export_saved_as_txt_reads_like_mpt():
     assert bds.detect_kind(path).kind == "timeseries"
     output, report = bds.read_with_report(path)
     assert report.cycler == "biologic" and output.height == 55
+    # The report names the columns of the file (bdc_000100): every source of a mapping is one of them.
+    columns = report.metadata["raw_columns"]
+    assert "time/s" in columns and not {"Absolute Time", "test_time_s"} & {
+        *columns,
+        *report.metadata["mapped_columns"],
+    }
+    assert {
+        p.source for p in report.provenance if p.column in {"test_time_s", "voltage_v", "current_a"}
+    } <= set(columns)
     assert report.metadata["biologic_elapsed_time_derived_from_absolute"]
     assert output["test_time_s"][0] == 0 and output["test_time_s"].is_sorted()
     assert output["current_a"].max() == pytest.approx(3.3960461)  # 3.3960461E+003 mA
