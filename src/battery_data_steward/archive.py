@@ -121,10 +121,11 @@ def _expand_archive_sources(
     if depth > max_depth:
         raise UnsupportedFormatError(f"Archive nesting exceeds maximum depth {max_depth}: {archive_path}")
     target_root.mkdir(parents=True, exist_ok=True)
-    if zipfile.is_zipfile(archive_path):
-        members = _extract_zip(archive_path, target_root, max_member_bytes, max_total_bytes)
-    elif tarfile.is_tarfile(archive_path):
+    # Tar first: `is_zipfile` also accepts a tar file that ends with a zip file, such as an .xlsx member.
+    if tarfile.is_tarfile(archive_path):
         members = _extract_tar(archive_path, target_root, max_member_bytes, max_total_bytes)
+    elif zipfile.is_zipfile(archive_path):
+        members = _extract_zip(archive_path, target_root, max_member_bytes, max_total_bytes)
     else:
         raise UnsupportedFormatError(f"Unsupported archive format: {archive_path}")
 

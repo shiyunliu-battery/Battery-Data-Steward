@@ -10,6 +10,8 @@
   last input and now holds that of the first.
 - Batch records: `output_path` is `null` for every input that failed. A workbook that could not be opened, or a run with
   `fail_fast`, named an output that was not written or came from another input.
+- A `.tar` file whose last member is an `.xlsx` or `.zip` file was read as that file, and the other members were left
+  out without a message. It is now read as a tar file.
 - `chroma`: read the Detail report of the 17020 software (first line `Channel:`; bdc_000426). Its current is already
   signed, the time comes from `DWell Time(ms)` and `Step DWell Time(ms)`, and the signed per-step `Capacity(Ah)` is
   split into charge and discharge. The Step report beside it has one row per step: it is detected as `summary`, and
