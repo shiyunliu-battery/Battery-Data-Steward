@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from itertools import pairwise
 
@@ -9,6 +10,7 @@ import polars as pl
 import pytest
 
 import bds
+from battery_data_steward.adapters.neware import _duration_to_seconds
 from battery_data_steward.exceptions import UnsupportedFormatError
 
 
@@ -317,3 +319,100 @@ def test_auto_detection_preserves_a_native_clock_refusal(tmp_path, strict):
     path = _workbook(tmp_path / "ambiguous.xlsx", elapsed=[0, 1, 2], step=[0, 5, 10], wall=[0, 20, 40])
     with pytest.raises(UnsupportedFormatError, match=r"record clocks.*disagree"):
         bds.read_with_report(path, strict=strict, keep_raw=True, current_sign_check="adjacent")
+
+
+_START = dt.datetime(2024, 2, 29, 9, 20, 29)
+_DAY = 86400
+_E1900, _E1904 = dt.datetime(1899, 12, 30), dt.datetime(1904, 1, 1)
+_COLUMNS = ["DataPoint", "Date", "Time", "Total Time", "Cycle Index", "Step Index"]
+_COLUMNS = [*_COLUMNS, "Current(A)", "Voltage(V)"]
+_LONG = [0, 82800, 90000, 2 * _DAY, 2 * _DAY + 3600, 2 * _DAY + 7200]
+
+
+def _duration_workbook(path, elapsed, *, wall=None, epoch=None):
+    """Synthetic record sheet with Excel duration cells (mmss.0) in Time and Total Time; three rows a step."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    if epoch is not None:
+        book.epoch = epoch
+    sheet = book.active
+    sheet.title = "record"
+    sheet.append(_COLUMNS)
+    wall = elapsed if wall is None else wall
+    for index, seconds in enumerate(elapsed):
+        step_time = dt.timedelta(seconds=seconds - elapsed[index - index % 3])
+        stamp = _START + dt.timedelta(seconds=wall[index])
+        total = dt.timedelta(seconds=seconds)
+        sheet.append([index + 1, stamp, step_time, total, 1, index // 3 + 1, 1.0, 3.5])
+        for column in (3, 4):
+            sheet.cell(row=index + 2, column=column).number_format = "mmss.0"
+    book.save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("value", "epoch", "expected"),
+    [
+        (dt.time(8, 40, 31, 500000), None, 31231.5),
+        ("01:08:40:31.5", None, 117631.5),
+        (dt.timedelta(days=1, hours=8, minutes=40, seconds=31.5), None, 117631.5),
+        (dt.datetime(1900, 1, 1, 8, 40, 31, 500000), _E1900, 117631.5),
+        (dt.datetime(1900, 2, 27, 23, 59, 59), _E1900, 59 * _DAY - 1),
+        (dt.datetime(1900, 3, 2), _E1900, 62 * _DAY),
+        (dt.datetime(1904, 1, 2, 8, 40, 31, 500000), _E1904, 117631.5),
+        (dt.datetime(1900, 2, 28, 12), _E1900, None),
+        (dt.datetime(1899, 12, 29), _E1900, None),
+        (dt.datetime(1900, 1, 1, 8, 40, 31, 500000), None, None),
+    ],
+)
+def test_excel_duration_cells_convert_by_type_and_epoch(value, epoch, expected):
+    # 1900-02-28 holds serials 59.x and 60.x; an unknown epoch and dates before 1900 are not guessed either
+    assert _duration_to_seconds(value, epoch) == expected
+
+
+def test_total_time_past_24_hours_is_read_as_elapsed_seconds(tmp_path):
+    rows, report = bds.read_with_report(_duration_workbook(tmp_path / "past-24h.xlsx", _LONG))
+    assert rows["test_time_s"].to_list() == pytest.approx(_LONG)
+    assert rows["step_time_s"].to_list() == pytest.approx([0, 82800, 90000, 0, 3600, 7200])
+    assert report.metadata["test_time_source"] == "Total Time"
+    assert report.metadata["neware_clock_checks"]["Total Time"]["tick_s"] == 1.0
+    assert rows["Source Elapsed Time"].to_list() == [
+        "00:00:00",
+        "23:00:00",
+        "1900-01-01 01:00:00",
+        "1900-01-02 00:00:00",
+        "1900-01-02 01:00:00",
+        "1900-01-02 02:00:00",
+    ]
+    assert rows["Source Step Time"].to_list()[1:4] == ["23:00:00", "1900-01-01 01:00:00", "00:00:00"]
+
+
+def test_total_time_past_60_days_uses_the_post_phantom_day_epoch(tmp_path):
+    elapsed = [day * _DAY + hour * 3600 for day in (0, 58, 62) for hour in (0, 1, 2)]
+    rows, report = bds.read_with_report(_duration_workbook(tmp_path / "past-60d.xlsx", elapsed))
+    assert rows["test_time_s"].to_list() == pytest.approx(elapsed)
+    assert report.metadata["test_time_source"] == "Total Time"
+
+
+def test_ambiguous_phantom_day_is_not_guessed(tmp_path):
+    elapsed = [day * _DAY + hour * 3600 for day in (0, 59.5) for hour in (0, 1, 2)]
+    rows, report = bds.read_with_report(_duration_workbook(tmp_path / "phantom.xlsx", elapsed))
+    assert report.metadata["test_time_source"] == "Date"
+    assert rows["test_time_s"].to_list() == pytest.approx(elapsed)
+    assert any("Total Time clock: missing or non-finite" in message for message in report.warnings)
+
+
+def test_backward_wall_clock_is_reported_when_total_time_is_usable(tmp_path):
+    wall = [0, 82800, 90000, 2 * _DAY, 2 * _DAY - 2, 2 * _DAY + 7200]
+    rows, report = bds.read_with_report(_duration_workbook(tmp_path / "backward.xlsx", _LONG, wall=wall))
+    assert rows["test_time_s"].to_list() == pytest.approx(_LONG)
+    assert report.metadata["test_time_source"] == "Total Time"
+    assert any("Date clock: backward timestamp" in message for message in report.warnings)
+
+
+def test_1904_workbook_durations_use_the_workbook_epoch(tmp_path):
+    path = _duration_workbook(tmp_path / "mac.xlsx", _LONG, epoch=dt.datetime(1904, 1, 1))
+    rows, report = bds.read_with_report(path)
+    assert rows["test_time_s"].to_list() == pytest.approx(_LONG)
+    assert report.metadata["test_time_source"] == "Total Time"
